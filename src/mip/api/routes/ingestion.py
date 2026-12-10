@@ -19,6 +19,11 @@ from mip.providers.google_trends_csv import GoogleTrendsCSVProvider
 from mip.providers.sample_seed import SampleSeedProvider
 from mip.providers.ssrf import SSRFBlockedError, validate_and_resolve_url
 from mip.storage.jobs_repo import enqueue_job
+from mip.storage.providers_repo import (
+    create_collection_job,
+    ensure_provider_registered,
+    finish_collection_job,
+)
 
 router = APIRouter(
     prefix="/api/v1/ingestion",
@@ -95,9 +100,36 @@ async def upload_google_trends_csv(
         market_code=market_code,
         params={"csv_bytes": csv_bytes, "filename": file.filename or "upload.csv"},
     )
-    async with request.app.state.session_factory() as session:
-        job_id, stats = await run_provider_collection(session, provider=provider, request=req)
+    session_factory = request.app.state.session_factory
+    async with session_factory() as session:
+        db_provider = await ensure_provider_registered(session, provider)
+        cjob = await create_collection_job(session, provider_id=db_provider.id)
         await session.commit()
+        cjob_id = cjob.id
+        db_provider_id = db_provider.id
+    try:
+        async with session_factory() as session:
+            job_id, stats = await run_provider_collection(
+                session,
+                provider=provider,
+                request=req,
+                existing_job_id=cjob_id,
+                provider_id=db_provider_id,
+            )
+            await session.commit()
+    except Exception as exc:
+        async with session_factory() as session:
+            await finish_collection_job(
+                session,
+                job_id=cjob_id,
+                status="failed",
+                items_raw=0,
+                items_norm=0,
+                items_quarantined=0,
+                error_summary=str(exc)[:1000],
+            )
+            await session.commit()
+        raise
     return IngestionRunResponse(
         collection_job_id=job_id,
         items_raw=stats.items_raw,

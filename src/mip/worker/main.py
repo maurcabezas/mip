@@ -8,6 +8,7 @@ import os
 import signal
 import socket
 import time
+import uuid
 from pathlib import Path
 
 from sqlalchemy import select, text
@@ -26,7 +27,12 @@ from mip.storage.jobs_repo import (
     reap_expired_leases,
 )
 from mip.storage.models.jobs import BackgroundJob, JobStatus
-from mip.storage.providers_repo import fail_orphaned_collection_jobs
+from mip.storage.providers_repo import (
+    create_collection_job,
+    ensure_provider_registered,
+    fail_orphaned_collection_jobs,
+    finish_collection_job,
+)
 from mip.storage.session import create_engine, create_session_factory
 
 logger = get_logger(__name__)
@@ -92,6 +98,7 @@ async def process_one_job(
         payload = dict(job.payload_json)
         attempt_number = job.attempts
 
+    cjob_id: uuid.UUID | None = None
     try:
         if job_type in ("collect_provider", "seed_sample_data"):
             provider_code = (
@@ -102,21 +109,45 @@ async def process_one_job(
                 raise ValueError(f"Unknown provider: {provider_code}")
             req = CollectionRequest.model_validate(payload.get("request", {}))
             async with session_factory() as session:
+                db_provider = await ensure_provider_registered(session, provider)
+                cjob = await create_collection_job(
+                    session,
+                    provider_id=db_provider.id,
+                    background_job_id=job_id,
+                    attempt_number=attempt_number,
+                )
+                await session.commit()
+                cjob_id = cjob.id
+                db_provider_id = db_provider.id
+            async with session_factory() as session:
                 await run_provider_collection(
                     session,
                     provider=provider,
                     request=req,
                     background_job_id=job_id,
                     attempt_number=attempt_number,
+                    existing_job_id=cjob_id,
+                    provider_id=db_provider_id,
                 )
                 await complete_job(session, job_id=job_id)
                 await session.commit()
         else:
             raise ValueError(f"Unsupported background job_type: {job_type}")
     except Exception as exc:  # noqa: BLE001
-        logger.error("worker_job_failed", job_id=str(job_id), error=str(exc))
+        error_msg = str(exc)[:1000]
+        logger.error("worker_job_failed", job_id=str(job_id), error=error_msg)
         async with session_factory() as session:
-            await fail_or_retry_job(session, job_id=job_id, error_message=str(exc)[:1000])
+            if cjob_id is not None:
+                await finish_collection_job(
+                    session,
+                    job_id=cjob_id,
+                    status="failed",
+                    items_raw=0,
+                    items_norm=0,
+                    items_quarantined=0,
+                    error_summary=error_msg,
+                )
+            await fail_or_retry_job(session, job_id=job_id, error_message=error_msg)
             await session.commit()
     return True
 

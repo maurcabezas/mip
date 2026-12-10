@@ -21,7 +21,7 @@
 
 - **CON-001:** MIP must operate 100% locally with `$0` external API spend.
 - **CON-002:** Etsy, EverBee, and MCP integrations must remain strictly optional.
-- **CON-003:** `10.0.1.36` (and any LAN IP) must never be hardcoded in source or Compose defaults.
+- **CON-003:** Private LAN IP addresses (e.g., `<LAN_IP>`) must never be hardcoded in source or Compose defaults.
 - **CON-004:** Missing competition data must remain `UNKNOWN` (`null`), never treated as low competition.
 - **CON-005:** No reliable `Seasonal` classification may be assigned with `< 24 months` of data.
 
@@ -42,5 +42,5 @@
 ## 4. Phase 0 Exit Verification
 
 1. **All Phase 0 Decisions Approved:** `OPEN-001` through `OPEN-005` and `ADR-001` through `ADR-013` are approved (with `ADR-011` subject to the documented third-party dependency licence notices).
-2. **Server-Side Git Parity (`10.0.1.36`) — Closed / Verified:** Confirmed that `~/apps/docker/apps/mip` on the server and `/Volumes/apps/mip` on macOS point to the same repository (`https://github.com/maurcabezas/mip`), branch (`docs/phase-0-architecture`), and HEAD (`eb03870ca252e147891da7e27fff98debdcfe2f915c45f455f91a6b181699b40`).
+2. **Server-Side Git Parity — Closed / Verified:** Confirmed that the Linux deployment host checkout and the local development workstation mount point to the same repository (`https://github.com/maurcabezas/mip`), branch (`docs/phase-0-architecture`), and HEAD (`eb03870ca252e147891da7e27fff98debdcfe2f915c45f455f91a6b181699b40`).
 3. **Preserved Assumptions & Constraints:** `ASM-001`..`ASM-004` and `CON-001`..`CON-005` remain active engineering assumptions and constraints entering Phase 1.

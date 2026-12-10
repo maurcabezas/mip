@@ -48,24 +48,36 @@ async def run_provider_collection(
     background_job_id: uuid.UUID | None = None,
     attempt_number: int = 1,
     request_metadata: dict[str, Any] | None = None,
+    existing_job_id: uuid.UUID | None = None,
+    provider_id: uuid.UUID | None = None,
 ) -> tuple[uuid.UUID, BatchIngestStats]:
     """Execute a provider collection run and persist Bronze/Silver records."""
-    db_provider = await ensure_provider_registered(session, provider)
-    cjob = await create_collection_job(
-        session,
-        provider_id=db_provider.id,
-        background_job_id=background_job_id,
-        attempt_number=attempt_number,
-        request_metadata=request_metadata,
-    )
+    if existing_job_id is not None:
+        job_id = existing_job_id
+        resolved_provider_id = (
+            provider_id
+            if provider_id is not None
+            else (await ensure_provider_registered(session, provider)).id
+        )
+    else:
+        db_provider = await ensure_provider_registered(session, provider)
+        cjob = await create_collection_job(
+            session,
+            provider_id=db_provider.id,
+            background_job_id=background_job_id,
+            attempt_number=attempt_number,
+            request_metadata=request_metadata,
+        )
+        job_id = cjob.id
+        resolved_provider_id = db_provider.id
     stats = BatchIngestStats()
     try:
         async for raw_record in provider.collect(request):
             await process_raw_record(
                 session,
                 provider=provider,
-                provider_id=db_provider.id,
-                job_id=cjob.id,
+                provider_id=resolved_provider_id,
+                job_id=job_id,
                 raw_record=raw_record,
                 stats=stats,
             )
@@ -74,21 +86,22 @@ async def run_provider_collection(
             status = "failed"
         await finish_collection_job(
             session,
-            job_id=cjob.id,
+            job_id=job_id,
             status=status,
             items_raw=stats.items_raw,
             items_norm=stats.items_norm,
             items_quarantined=stats.items_quarantined,
         )
-        return cjob.id, stats
+        return job_id, stats
     except Exception as exc:
-        await finish_collection_job(
-            session,
-            job_id=cjob.id,
-            status="failed",
-            items_raw=stats.items_raw,
-            items_norm=stats.items_norm,
-            items_quarantined=stats.items_quarantined,
-            error_summary=str(exc)[:1000],
-        )
+        if existing_job_id is None:
+            await finish_collection_job(
+                session,
+                job_id=job_id,
+                status="failed",
+                items_raw=stats.items_raw,
+                items_norm=stats.items_norm,
+                items_quarantined=stats.items_quarantined,
+                error_summary=str(exc)[:1000],
+            )
         raise
