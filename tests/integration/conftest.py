@@ -37,7 +37,7 @@ def _swap_db_name(dsn: str, new_db: str) -> str:
     return urlunparse(parsed._replace(path=f"/{new_db}"))
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def integration_db_url() -> AsyncIterator[str]:
     """Provision an isolated ephemeral database per test run when admin URL is provided."""
     admin_url = os.getenv("TEST_DATABASE_ADMIN_URL")
@@ -94,7 +94,7 @@ async def integration_db_url() -> AsyncIterator[str]:
         pytest.skip("Set TEST_DATABASE_ADMIN_URL or TEST_DATABASE_URL to run integration tests.")
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def migrated_db_url(integration_db_url: str) -> str:
     """Run Alembic upgrade head in a worker thread outside the active event loop."""
     cfg = build_alembic_config(integration_db_url)

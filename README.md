@@ -47,10 +47,25 @@ uv run pytest tests/unit --cov=mip --cov-fail-under=80
 
 # PostgreSQL + pgvector integration tests (uses test-only loopback 127.0.0.1:5433)
 docker compose -f docker-compose.yml -f docker-compose.test.yml up -d postgres
-set -a && source .env && set +a
-TEST_DATABASE_ADMIN_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:5433/postgres" \
-  uv run pytest tests/integration -m integration
-docker compose up -d   # Return to normal unpublished PostgreSQL networking
+TEST_DATABASE_ADMIN_URL=$(python3 -c '
+from urllib.parse import quote_plus
+env = {}
+for line in open(".env"):
+    line = line.strip()
+    if line and not line.startswith("#") and "=" in line:
+        k, v = line.split("=", 1)
+        env[k.strip()] = v.strip().strip("\x27\"")
+u, p = quote_plus(env["POSTGRES_USER"]), quote_plus(env["POSTGRES_PASSWORD"])
+print(f"postgresql://{u}:{p}@127.0.0.1:5433/postgres")
+') uv run pytest tests/integration -m integration -v
+
+# Restore normal unpublished PostgreSQL networking & verify port 5432 is not published
+docker compose up -d --force-recreate postgres
+docker inspect "$(docker compose ps -q postgres)" \
+  --format '{{json .NetworkSettings.Ports}}'
+docker network ls \
+  --filter label=com.docker.compose.network=mip_test_loopback \
+  -q | xargs -r docker network rm
 ```
 
 ### Updating Dependencies (`uv.lock`)
