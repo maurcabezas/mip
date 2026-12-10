@@ -69,3 +69,4 @@ Welcome to the **MIP (Market Intelligence Platform)** architecture and engineeri
 - [ADR-011: Apache License 2.0](decisions/ADR-011-open-source-license.md)
 - [ADR-012: PostgreSQL FOR UPDATE SKIP LOCKED Job Queue](decisions/ADR-012-postgresql-job-queue.md)
 - [ADR-013: Localhost-Only Default & Mandatory LAN Authentication](decisions/ADR-013-lan-authentication-model.md)
+- [ADR-014: Separate Content Evidence Storage from Numerical Observations](decisions/ADR-014-content-evidence-separation.md)

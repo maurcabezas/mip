@@ -1,4 +1,4 @@
-"""Minimal Phase 1 worker entrypoint with DB heartbeat and graceful shutdown."""
+"""Worker entrypoint with DB heartbeat, FOR UPDATE SKIP LOCKED job dispatch, and shutdown."""
 
 from __future__ import annotations
 
@@ -6,15 +6,28 @@ import asyncio
 import contextlib
 import os
 import signal
+import socket
 import time
 from pathlib import Path
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from mip.config.settings import Settings, get_settings
+from mip.ingestion.service import build_provider_registry, run_provider_collection
 from mip.observability.logging import configure_logging, get_logger
-from mip.storage.session import create_engine
+from mip.providers.base import CollectionRequest
+from mip.providers.registry import ProviderRegistry
+from mip.storage.base import utc_now
+from mip.storage.jobs_repo import (
+    claim_next_job,
+    complete_job,
+    fail_or_retry_job,
+    reap_expired_leases,
+)
+from mip.storage.models.jobs import BackgroundJob, JobStatus
+from mip.storage.providers_repo import fail_orphaned_collection_jobs
+from mip.storage.session import create_engine, create_session_factory
 
 logger = get_logger(__name__)
 
@@ -61,11 +74,81 @@ async def ping_database(engine: AsyncEngine) -> bool:
         return False
 
 
+async def process_one_job(
+    session_factory: async_sessionmaker[AsyncSession],
+    registry: ProviderRegistry,
+    *,
+    worker_id: str,
+) -> bool:
+    """Claim and execute one background_job; returns True if a job was processed."""
+    async with session_factory() as session:
+        job = await claim_next_job(session, worker_id=worker_id)
+        if job is None:
+            await session.rollback()
+            return False
+        await session.commit()
+        job_id = job.id
+        job_type = job.job_type
+        payload = dict(job.payload_json)
+        attempt_number = job.attempts
+
+    try:
+        if job_type in ("collect_provider", "seed_sample_data"):
+            provider_code = (
+                "sample_seed" if job_type == "seed_sample_data" else str(payload["provider_code"])
+            )
+            provider = registry.get(provider_code)
+            if provider is None:
+                raise ValueError(f"Unknown provider: {provider_code}")
+            req = CollectionRequest.model_validate(payload.get("request", {}))
+            async with session_factory() as session:
+                await run_provider_collection(
+                    session,
+                    provider=provider,
+                    request=req,
+                    background_job_id=job_id,
+                    attempt_number=attempt_number,
+                )
+                await complete_job(session, job_id=job_id)
+                await session.commit()
+        else:
+            raise ValueError(f"Unsupported background job_type: {job_type}")
+    except Exception as exc:  # noqa: BLE001
+        logger.error("worker_job_failed", job_id=str(job_id), error=str(exc))
+        async with session_factory() as session:
+            await fail_or_retry_job(session, job_id=job_id, error_message=str(exc)[:1000])
+            await session.commit()
+    return True
+
+
+async def reap_stale_jobs_and_collections(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> int:
+    """Reclaim expired background_job leases and fail orphaned collection_jobs."""
+    now = utc_now()
+    async with session_factory() as session:
+        expired_res = await session.execute(
+            select(BackgroundJob.id).where(
+                BackgroundJob.status == JobStatus.RUNNING.value,
+                BackgroundJob.lease_expires_at < now,
+            )
+        )
+        expired_ids = list(expired_res.scalars().all())
+        reaped = await reap_expired_leases(session, now=now)
+        for bg_id in expired_ids:
+            await fail_orphaned_collection_jobs(session, background_job_id=bg_id)
+        await session.commit()
+        return reaped
+
+
 async def run_worker(settings: Settings, stop_event: asyncio.Event | None = None) -> None:
-    """Run the Phase 1 worker heartbeat loop until stop_event is set."""
+    """Run the Phase 2 worker heartbeat and job-dispatch loop until stop_event is set."""
     configure_logging(log_level=settings.LOG_LEVEL, log_format=settings.LOG_FORMAT)
     shutdown_event = stop_event or asyncio.Event()
     engine = create_engine(settings)
+    session_factory = create_session_factory(engine)
+    registry = build_provider_registry(settings)
+    worker_id = f"{socket.gethostname()}:{os.getpid()}"
 
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -77,6 +160,8 @@ async def run_worker(settings: Settings, stop_event: asyncio.Event | None = None
         while not shutdown_event.is_set():
             if await ping_database(engine):
                 write_heartbeat(settings.MIP_WORKER_HEARTBEAT_PATH)
+                await reap_stale_jobs_and_collections(session_factory)
+                await process_one_job(session_factory, registry, worker_id=worker_id)
             try:
                 await asyncio.wait_for(
                     shutdown_event.wait(),

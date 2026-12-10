@@ -12,7 +12,19 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from mip.config.settings import Settings
 from mip.storage.base import Base
-from mip.storage.models import AuditEvent, BackgroundJob  # noqa: F401
+from mip.storage.models import (  # noqa: F401
+    AuditEvent,
+    BackgroundJob,
+    CollectionJob,
+    ContentEvidence,
+    DataQualityRecord,
+    GeographicMarket,
+    Keyword,
+    NormalizedObservation,
+    Provider,
+    ProviderConfig,
+    RawObservation,
+)
 
 config = context.config
 
