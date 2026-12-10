@@ -115,7 +115,13 @@ async def db_engine(migrated_db_url: str) -> AsyncIterator[AsyncEngine]:
     try:
         async with engine.begin() as conn:
             await conn.execute(
-                text("TRUNCATE TABLE audit_events, background_jobs RESTART IDENTITY CASCADE")
+                text(
+                    "TRUNCATE TABLE "
+                    "data_quality_records, content_evidence, normalized_observations, "
+                    "raw_observations, keywords, geographic_markets, collection_jobs, "
+                    "provider_configs, providers, audit_events, background_jobs "
+                    "RESTART IDENTITY CASCADE"
+                )
             )
         yield engine
     finally:

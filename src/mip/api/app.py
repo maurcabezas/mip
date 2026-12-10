@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 
 from mip import __version__
 from mip.api.middleware import RequestContextMiddleware
-from mip.api.routes import auth, health, system
+from mip.api.routes import auth, evidence, health, ingestion, observations, providers, system
 from mip.api.schemas.common import ErrorResponse
 from mip.config.settings import Settings, get_settings
 from mip.observability.errors import MIPError
@@ -87,4 +87,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(system.router)
+    app.include_router(providers.router)
+    app.include_router(ingestion.router)
+    app.include_router(observations.router)
+    app.include_router(evidence.router)
     return app

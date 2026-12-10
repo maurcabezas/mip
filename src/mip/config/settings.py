@@ -74,6 +74,13 @@ class Settings(BaseSettings):
     LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     LOG_FORMAT: Literal["json", "console"] = "json"
 
+    # Data Ingestion & Providers (Phase 2)
+    MIP_HTTP_USER_AGENT: str = "MIP/0.1 (https://github.com/maurcabezas/mip)"
+    MIP_ENABLE_PROVIDER_PLUGINS: bool = False
+    MIP_CSV_MAX_UPLOAD_BYTES: int = Field(default=5 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
+    MIP_RSS_MAX_RESPONSE_BYTES: int = Field(default=10 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
+    MIP_ALLOW_HTTP_FEEDS: bool = False
+
     @field_validator("MIP_API_AUTH_TOKEN", "MIP_PROXY_SHARED_SECRET", mode="before")
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:

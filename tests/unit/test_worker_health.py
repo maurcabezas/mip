@@ -100,6 +100,8 @@ async def test_worker_writes_heartbeat_on_healthy_db_and_cleans_up_on_stop(tmp_p
     with (
         patch("mip.worker.main.create_engine") as mock_engine_cls,
         patch("mip.worker.main.ping_database", new=AsyncMock(return_value=True)),
+        patch("mip.worker.main.reap_stale_jobs_and_collections", new=AsyncMock(return_value=0)),
+        patch("mip.worker.main.process_one_job", new=AsyncMock(return_value=False)),
     ):
         mock_engine_cls.return_value.dispose = AsyncMock()
         await asyncio.gather(run_worker(settings, stop_event=stop_event), trigger_stop())
