@@ -63,7 +63,7 @@ flowchart TB
    - `mip-postgres` (`5432`) has **no host port mapping** and sits solely on `mip_internal` (`internal: true`), reachable exclusively by `api` and `worker`.
    - `mip-worker` attaches to both `mip_internal` (DB access) and `mip_egress` (outbound HTTPS to public/optional providers, with zero published host ports).
 2. **Configurable LAN Server Mode:**
-   - Operators set `MIP_DEPLOYMENT_MODE=lan`, `MIP_AUTH_MODE=token` (or `reverse_proxy`), `MIP_PUBLIC_URL`, and `MIP_API_AUTH_TOKEN` via `.env` (for example, setting `MIP_PUBLIC_URL=https://10.0.1.36` on a private LAN server—never hardcoded in source or Compose defaults).
+   - Operators set `MIP_DEPLOYMENT_MODE=lan`, `MIP_AUTH_MODE=token` (or `reverse_proxy`), `MIP_PUBLIC_URL`, and `MIP_API_AUTH_TOKEN` via `.env` (for example, setting `MIP_PUBLIC_URL=https://192.0.2.10` or `https://<LAN_IP>` on a private LAN server—never hardcoded in source or Compose defaults).
    - A fail-fast startup guard refuses to boot if `MIP_DEPLOYMENT_MODE=lan` (or non-localhost `MIP_PUBLIC_URL`/`MIP_BIND_HOST`) is paired with `MIP_AUTH_MODE=none`.
    - A TLS reverse proxy (Caddy/Nginx) terminates HTTPS in front of `dashboard` and `api`. PostgreSQL remains unexposed to the LAN.
 3. **Optional Automation Profile:**

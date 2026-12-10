@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import AsyncIterator
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import func, select
@@ -10,11 +13,23 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mip.ingestion.service import build_provider_registry, run_provider_collection
-from mip.providers.base import CollectionRequest
+from mip.providers.base import (
+    BaseProvider,
+    CollectionRequest,
+    NormalisedObservationRecord,
+    NormalisedRecord,
+    ProviderCapabilities,
+    ProviderHealth,
+    RawProviderRecord,
+    ValidationResult,
+)
+from mip.providers.registry import ProviderRegistry
 from mip.providers.sample_seed import SampleSeedProvider
 from mip.storage.base import utc_now
 from mip.storage.jobs_repo import claim_next_job, enqueue_job
 from mip.storage.models.evidence import ContentEvidence
+from mip.storage.models.jobs import BackgroundJob, JobStatus
+from mip.storage.models.observations import NormalizedObservation, RawObservation
 from mip.storage.models.providers import CollectionJob
 from mip.storage.providers_repo import create_collection_job, ensure_provider_registered
 from mip.worker.main import process_one_job, reap_stale_jobs_and_collections
@@ -89,3 +104,173 @@ async def test_worker_dispatch_and_stale_collection_reaping(
 
         ev_count = await session.execute(select(func.count(ContentEvidence.id)))
         assert ev_count.scalar_one() == 0
+
+
+class _FlakyProvider(BaseProvider):
+    """Test provider that fails mid-batch until a configured attempt number."""
+
+    code = "flaky_test"
+    name = "Flaky Test Provider"
+    capabilities = ProviderCapabilities(
+        supports_historical=False,
+        supports_geo=False,
+        output_kind="numerical",
+        metric_scale="absolute_count",
+        requires_auth=False,
+        tier="core_public",
+    )
+
+    def __init__(self, *, succeed_on_call: int) -> None:
+        self.calls = 0
+        self.succeed_on_call = succeed_on_call
+
+    def validate_config(self, config: dict[str, Any]) -> ValidationResult:
+        return ValidationResult(valid=True)
+
+    async def collect(self, request: CollectionRequest) -> AsyncIterator[RawProviderRecord]:
+        self.calls += 1
+        ext_key = f"flaky:{self.calls}"
+        yield RawProviderRecord(
+            external_key=ext_key,
+            raw_payload={"keyword": "flaky test", "value": 42.0},
+            payload_hash=hashlib.sha256(ext_key.encode()).hexdigest(),
+            source_metadata={"call": self.calls},
+            collected_at=utc_now(),
+        )
+        if self.calls < self.succeed_on_call:
+            raise RuntimeError("upstream failure mid-batch")
+
+    def normalise(self, raw: RawProviderRecord) -> list[NormalisedRecord]:
+        return [
+            NormalisedObservationRecord(
+                keyword=str(raw.raw_payload["keyword"]),
+                metric_name="test_count",
+                metric_scale="absolute_count",
+                value=float(raw.raw_payload["value"]),
+                granularity="daily",
+                observed_at=raw.collected_at,
+                collected_at=raw.collected_at,
+            )
+        ]
+
+    async def health_check(self) -> ProviderHealth:
+        return ProviderHealth(status="healthy")
+
+
+@pytest.mark.asyncio
+async def test_failed_collection_rolls_back_partial_data_persists_audit_and_retries(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    registry = ProviderRegistry()
+    flaky = _FlakyProvider(succeed_on_call=2)
+    registry.register(flaky)
+
+    async with session_factory() as session:
+        bg = await enqueue_job(
+            session,
+            job_type="collect_provider",
+            payload={"provider_code": "flaky_test", "request": {}},
+            max_attempts=2,
+        )
+        assert bg is not None
+        bg_id = bg.id
+        await session.commit()
+
+    # Attempt 1 fails mid-batch: Bronze/Silver must roll back, CollectionJob must be durably failed.
+    assert await process_one_job(session_factory, registry, worker_id="w1") is True
+
+    async with session_factory() as session:
+        bg_row = (
+            await session.execute(select(BackgroundJob).where(BackgroundJob.id == bg_id))
+        ).scalar_one()
+        assert bg_row.status == JobStatus.RETRY_SCHEDULED.value
+        assert bg_row.attempts == 1
+        assert bg_row.last_error is not None
+        assert "upstream failure mid-batch" in bg_row.last_error
+
+        cjobs = (
+            (
+                await session.execute(
+                    select(CollectionJob)
+                    .where(CollectionJob.background_job_id == bg_id)
+                    .order_by(CollectionJob.attempt_number)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(cjobs) == 1
+        assert cjobs[0].attempt_number == 1
+        assert cjobs[0].status == "failed"
+        assert cjobs[0].finished_at is not None
+        assert cjobs[0].items_raw == 0
+        assert cjobs[0].items_norm == 0
+        assert cjobs[0].error_summary is not None
+        assert "upstream failure mid-batch" in cjobs[0].error_summary
+
+        assert (await session.execute(select(func.count(RawObservation.id)))).scalar_one() == 0
+        assert (
+            await session.execute(select(func.count(NormalizedObservation.id)))
+        ).scalar_one() == 0
+
+        # Make retry immediately eligible.
+        bg_row.scheduled_for = utc_now() - timedelta(seconds=1)
+        await session.commit()
+
+    # Attempt 2 succeeds: both CollectionJob attempts are preserved, data persisted once.
+    assert await process_one_job(session_factory, registry, worker_id="w1") is True
+
+    async with session_factory() as session:
+        bg_row = (
+            await session.execute(select(BackgroundJob).where(BackgroundJob.id == bg_id))
+        ).scalar_one()
+        assert bg_row.status == "succeeded"
+        assert bg_row.attempts == 2
+
+        cjobs = (
+            (
+                await session.execute(
+                    select(CollectionJob)
+                    .where(CollectionJob.background_job_id == bg_id)
+                    .order_by(CollectionJob.attempt_number)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert [(c.attempt_number, c.status, c.items_norm) for c in cjobs] == [
+            (1, "failed", 0),
+            (2, "succeeded", 1),
+        ]
+        assert (await session.execute(select(func.count(RawObservation.id)))).scalar_one() == 1
+        assert (
+            await session.execute(select(func.count(NormalizedObservation.id)))
+        ).scalar_one() == 1
+
+    # Exhausted retries -> dead_letter with durable failed CollectionJob.
+    dead_registry = ProviderRegistry()
+    dead_registry.register(_FlakyProvider(succeed_on_call=99))
+    async with session_factory() as session:
+        bg2 = await enqueue_job(
+            session,
+            job_type="collect_provider",
+            payload={"provider_code": "flaky_test", "request": {}},
+            max_attempts=1,
+        )
+        assert bg2 is not None
+        bg2_id = bg2.id
+        await session.commit()
+
+    assert await process_one_job(session_factory, dead_registry, worker_id="w1") is True
+
+    async with session_factory() as session:
+        bg2_row = (
+            await session.execute(select(BackgroundJob).where(BackgroundJob.id == bg2_id))
+        ).scalar_one()
+        assert bg2_row.status == "dead_letter"
+        cj2 = (
+            await session.execute(
+                select(CollectionJob).where(CollectionJob.background_job_id == bg2_id)
+            )
+        ).scalar_one()
+        assert cj2.status == "failed"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
+import ssl
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
@@ -134,6 +135,7 @@ async def ssrf_safe_fetch(
     max_bytes: int = 10 * 1024 * 1024,
     total_timeout_seconds: float = 30.0,
     transport: httpx.AsyncBaseTransport | None = None,
+    verify: ssl.SSLContext | bool = True,
 ) -> SSRFFetchResult:
     """Perform an SSRF-safe GET with IP pinning, redirect validation, and streaming size cap."""
     timeout = httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=5.0)
@@ -148,6 +150,7 @@ async def ssrf_safe_fetch(
             timeout=timeout,
             limits=limits,
             transport=transport,
+            verify=verify,
         ) as client,
     ):
         for _ in range(max_redirects + 1):
