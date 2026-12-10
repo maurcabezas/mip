@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.5.14 /uv /uvx /bin/
 
 WORKDIR /app
@@ -14,7 +14,7 @@ COPY src ./src
 RUN uv sync --frozen --no-dev --no-editable
 
 
-FROM python:3.12-slim AS runtime
+FROM python:3.13-slim AS runtime
 
 RUN groupadd --gid 1000 mip \
     && useradd --uid 1000 --gid mip --create-home --shell /usr/sbin/nologin mip
