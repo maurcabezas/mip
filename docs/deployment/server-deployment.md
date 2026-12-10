@@ -12,14 +12,30 @@ MIP never hardcodes server IP addresses in source code or `docker-compose.yml`. 
 
 For example, when deploying to a private LAN Docker host (such as `10.0.1.36` on a home-lab subnet):
 
+### Option A: Direct LAN API Access (`http://10.0.1.36:8000`, Phase 1)
 ```dotenv
 MIP_ENV=production
 MIP_DEPLOYMENT_MODE=lan
-MIP_AUTH_MODE=reverse_proxy        # Or 'token' if exposing Streamlit/API directly to LAN
+MIP_AUTH_MODE=token
+MIP_BIND_HOST=10.0.1.36
+MIP_PUBLIC_URL=http://10.0.1.36:8000
+MIP_API_AUTH_TOKEN=<strong-32+-char-random-token>
+MIP_CORS_ORIGINS=["http://10.0.1.36:8000"]
+POSTGRES_PASSWORD=<strong-unique-db-password>
+```
+- **Firewall (`ufw`):** Allow LAN subnet access to `:8000/tcp` (`sudo ufw allow from 10.0.1.0/24 to any port 8000 proto tcp`); keep `:5432` and `:5433` blocked.
+
+### Option B: Behind a Local TLS Reverse Proxy (`https://10.0.1.36`, Recommended for Phase 7 Dashboard)
+```dotenv
+MIP_ENV=production
+MIP_DEPLOYMENT_MODE=lan
+MIP_AUTH_MODE=reverse_proxy
 MIP_BIND_HOST=127.0.0.1            # Keep behind local TLS reverse proxy
 MIP_PUBLIC_URL=https://10.0.1.36   # Or internal LAN DNS hostname
-MIP_API_AUTH_TOKEN=<strong-random-token>
-MIP_CORS_ORIGINS=https://10.0.1.36
+MIP_API_AUTH_TOKEN=<strong-32+-char-random-token>
+MIP_TRUSTED_PROXY_CIDRS=["127.0.0.1/32"]
+MIP_CORS_ORIGINS=["https://10.0.1.36"]
+POSTGRES_PASSWORD=<strong-unique-db-password>
 ```
 
 ---

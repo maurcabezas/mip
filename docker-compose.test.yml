@@ -1,0 +1,16 @@
+# Test-only Docker Compose override for running integration tests on the Linux server.
+# Publishes PostgreSQL strictly on host loopback (127.0.0.1:5433) — NEVER on LAN interfaces.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml up -d postgres
+
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5433:5432"
+    networks:
+      - mip_internal
+      - mip_test_loopback
+
+networks:
+  mip_test_loopback:
+    driver: bridge
