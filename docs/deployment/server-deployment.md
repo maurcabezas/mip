@@ -49,4 +49,5 @@ POSTGRES_PASSWORD=<strong-unique-db-password>
 3. **TLS Reverse Proxy:** Run Caddy or Nginx on the host listening on `:443` (or `:8443`) and proxying to `127.0.0.1:8501` (Dashboard) and `127.0.0.1:8000` (API).
 4. **Firewall Rules:** Allow LAN subnet access only to the reverse proxy port; block direct LAN access to `8000`, `8501`, and `5432`.
 4. **Optional Automation Profile:** Only add `--profile automation` if you intentionally accept n8n's Sustainable Use License (SUL) for internal automation workflows.
-5. **Backups & Monitoring:** Configure a host `systemd` timer to run nightly `pg_dump -Fc` backups and prune archives older than 30 days.
+5. **Manual Production Deployment (`./deploy.sh`):** Use `./deploy.sh` to validate `.env`, build images, back up PostgreSQL (`pg_dump -Fc`), confirm migrations, and selectively update `api`, `worker`, and `dashboard` without deleting `mip_pg_data`.
+6. **Backups & Monitoring:** Configure a host `systemd` timer to run nightly `pg_dump -Fc` backups and prune archives older than 30 days.

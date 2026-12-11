@@ -6,7 +6,7 @@ import os
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -37,6 +37,12 @@ class DashboardSettings(BaseSettings):
         extra="ignore",
         case_sensitive=True,
     )
+
+    def __init__(self, **values: Any) -> None:
+        if "_env_file" not in values and "MIP_ENV_FILE" in os.environ:
+            override = os.environ["MIP_ENV_FILE"].strip()
+            values["_env_file"] = override or None
+        super().__init__(**values)
 
     MIP_ENV: Literal["development", "production"] = "development"
     MIP_DEPLOYMENT_MODE: Literal["localhost", "lan"] = "localhost"

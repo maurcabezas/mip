@@ -37,6 +37,19 @@
 4. **Access MIP:**
    - **Dashboard:** `http://127.0.0.1:8501`
    - **REST API Docs (OpenAPI):** `http://127.0.0.1:8000/docs`
+
+---
+
+## 3. Native Development Mode (`./run_dev.sh`)
+
+For active coding with FastAPI auto-reload, run:
+
+```bash
+cp .env.dev.example .env.dev
+./run_dev.sh
+```
+
+This starts an isolated `mip-dev` PostgreSQL container on `127.0.0.1:5434` (`mip_dev`) and runs FastAPI (`:8005`), the worker, and Streamlit (`:8502`) natively via `uv`.
 5. **Explore & Generate First Report:**
    - Browse pre-seeded sample topics, enable Wikimedia Pageviews or Public RSS feeds, or upload a Google Trends CSV export.
    - Generate a deterministic Trend & Opportunity Report with full score breakdowns and provenance.

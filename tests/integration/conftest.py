@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse, urlunparse
 
 import asyncpg
@@ -22,6 +23,82 @@ from mip.storage.session import create_engine, create_session_factory
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FALLBACK_LOCK_ID = 871234
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_FORBIDDEN_COMPOSE_PROJECTS = frozenset({"mip", "mip-dev"})
+_FORBIDDEN_DB_NAMES = frozenset({"mip", "mip_dev"})
+_FORBIDDEN_LOCAL_PORTS = frozenset({5432, 5434})
+
+
+def _parse_dotenv_readonly(env_path: Path) -> dict[str, str]:
+    """Read key=value pairs from an env file without mutating os.environ or logging secrets."""
+    if not env_path.is_file():
+        return {}
+    parsed: dict[str, str] = {}
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        parsed[key.strip()] = val.strip().strip("'\"")
+    return parsed
+
+
+def validate_test_database_isolation(
+    dsn: str,
+    *,
+    mode: Literal["admin", "direct"],
+    env: Mapping[str, str] | None = None,
+    prod_env_path: Path | None = None,
+) -> None:
+    """Reject any integration-test database target that could touch production or dev DBs."""
+    active_env = os.environ if env is None else env
+    is_ci = active_env.get("GITHUB_ACTIONS", "").lower() == "true"
+
+    compose_project = active_env.get("COMPOSE_PROJECT_NAME", "").strip().lower()
+    if compose_project in _FORBIDDEN_COMPOSE_PROJECTS:
+        raise RuntimeError(
+            f"Refusing integration tests under COMPOSE_PROJECT_NAME={compose_project!r}."
+        )
+
+    normalized = dsn.replace("postgresql+asyncpg://", "postgresql://", 1)
+    parsed = urlparse(normalized)
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_HOSTS:
+        raise RuntimeError(f"Refusing non-loopback integration test database host {host!r}.")
+
+    port = parsed.port or 5432
+    if not is_ci and port in _FORBIDDEN_LOCAL_PORTS:
+        raise RuntimeError(
+            f"Refusing integration test database port {port} (reserved for prod/dev)."
+        )
+
+    db_name = parsed.path.lstrip("/")
+    if db_name in _FORBIDDEN_DB_NAMES:
+        raise RuntimeError(f"Refusing integration tests against protected database {db_name!r}.")
+    if mode == "direct" and not db_name.startswith("mip_test"):
+        raise RuntimeError(
+            f"Direct TEST_DATABASE_URL must target a 'mip_test*' database, got {db_name!r}."
+        )
+
+    if not is_ci:
+        prod_values = _parse_dotenv_readonly(
+            (_REPO_ROOT / ".env") if prod_env_path is None else prod_env_path
+        )
+        prod_dsn = prod_values.get("DATABASE_URL", "")
+        if prod_dsn and normalized == prod_dsn.replace("postgresql+asyncpg://", "postgresql://", 1):
+            raise RuntimeError("Refusing integration tests matching production .env DATABASE_URL.")
+
+        prod_user = prod_values.get("POSTGRES_USER", "")
+        prod_pass = prod_values.get("POSTGRES_PASSWORD", "")
+        if (
+            prod_user
+            and prod_pass
+            and (parsed.username or "") == prod_user
+            and (parsed.password or "") == prod_pass
+        ):
+            raise RuntimeError(
+                "Refusing integration tests using production .env database credentials."
+            )
 
 
 def build_alembic_config(db_url: str) -> Config:
@@ -46,6 +123,7 @@ async def integration_db_url() -> AsyncIterator[str]:
     get_settings.cache_clear()
 
     if admin_url:
+        validate_test_database_isolation(admin_url, mode="admin")
         ephemeral_db = f"mip_test_{uuid.uuid4().hex[:12]}"
         conn = await asyncpg.connect(admin_url.replace("postgresql+asyncpg://", "postgresql://"))
         try:
@@ -80,6 +158,7 @@ async def integration_db_url() -> AsyncIterator[str]:
             finally:
                 await conn.close()
     elif direct_url:
+        validate_test_database_isolation(direct_url, mode="direct")
         os.environ["DATABASE_URL"] = direct_url
         get_settings.cache_clear()
         try:
