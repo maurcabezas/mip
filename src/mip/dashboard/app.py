@@ -373,6 +373,10 @@ def _render_topic_explorer_section(client: MIPApiClient, session: DashboardSessi
     _render_provenance_section(ts)
 
 
+def _select_explorer_topic(title: str) -> None:
+    st.session_state["explorer_topic_select"] = title
+
+
 def _render_clusters_section(
     client: MIPApiClient,
     session: DashboardSession,
@@ -426,9 +430,12 @@ def _render_clusters_section(
                     f"- **{member_topic.title}** "
                     f"(prob: {m.membership_prob:.2f}, dist: {m.distance_to_centroid:.2f})"
                 )
-                if col_b.button("Explore", key=f"btn_explore_{cl.id}_{member_topic.id}"):
-                    st.session_state["explorer_topic_select"] = member_topic.title
-                    st.rerun()
+                col_b.button(
+                    "Explore",
+                    key=f"btn_explore_{cl.id}_{member_topic.id}",
+                    on_click=_select_explorer_topic,
+                    args=(member_topic.title,),
+                )
 
 
 def _render_comparison_section(
