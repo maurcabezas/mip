@@ -32,6 +32,9 @@ class _MockBackend:
         self.fail_jobs_401 = fail_jobs_401
         self.empty_providers = empty_providers
         self.fail_seed_500 = fail_seed_500
+        self.topics: list[dict[str, Any]] = []
+        self.topic_details: dict[str, dict[str, Any]] = {}
+        self.topic_timeseries: dict[str, dict[str, Any]] = {}
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.jobs: list[dict[str, Any]] = [
             {
@@ -124,6 +127,21 @@ class _MockBackend:
                     "items_quarantined": 0,
                 },
             )
+
+        if path == "/api/v1/analytics/topics" and request.method == "GET":
+            return httpx.Response(200, json=self.topics)
+
+        if path.startswith("/api/v1/analytics/topics/") and path.endswith("/timeseries"):
+            tid = path.split("/")[-2]
+            if tid in self.topic_timeseries:
+                return httpx.Response(200, json=self.topic_timeseries[tid])
+            return httpx.Response(404, json={"detail": "Topic not found."})
+
+        if path.startswith("/api/v1/analytics/topics/") and request.method == "GET":
+            tid = path.split("/")[-1]
+            if tid in self.topic_details:
+                return httpx.Response(200, json=self.topic_details[tid])
+            return httpx.Response(404, json={"detail": "Topic not found."})
 
         if path == "/api/v1/analytics/jobs" and request.method == "POST":
             body = json.loads(request.content.decode("utf-8"))
@@ -355,3 +373,176 @@ def test_dashboard_reverse_proxy_mode_rejects_untrusted_and_accepts_verified_hea
     assert not at_ok.exception
     assert any("System Readiness" in h.value for h in at_ok.header)
     assert any("Signed in as `elena`" in c.value for c in at_ok.caption)
+
+
+def _sample_timeseries_payload(tid: str) -> dict[str, Any]:
+    now = datetime(2026, 12, 11, 1, 0, tzinfo=UTC)
+    return {
+        "topic": {
+            "id": tid,
+            "slug": "halloween-gothic-t-shirt",
+            "title": "halloween gothic t-shirt",
+            "description": None,
+            "status": "active",
+            "created_at": now.isoformat(),
+        },
+        "requested_window": "24m",
+        "available_series": [
+            {
+                "provider_code": "sample_seed",
+                "market_code": "US",
+                "metric_name": "interest_index",
+                "metric_scale": "relative_index",
+                "granularity": "monthly",
+                "is_relative_index": True,
+                "is_synthetic": True,
+                "point_count": 3,
+                "history_start": "2026-09-01T00:00:00+00:00",
+                "history_end": "2026-11-01T00:00:00+00:00",
+            }
+        ],
+        "selected_series": {
+            "provider_code": "sample_seed",
+            "market_code": "US",
+            "metric_name": "interest_index",
+            "metric_scale": "relative_index",
+            "granularity": "monthly",
+            "is_relative_index": True,
+            "is_synthetic": True,
+            "point_count": 3,
+            "history_start": "2026-09-01T00:00:00+00:00",
+            "history_end": "2026-11-01T00:00:00+00:00",
+        },
+        "moving_average_config": {
+            "sma_short_window": 3,
+            "sma_long_window": 12,
+            "ema_span": 3,
+            "ema_init": "first_observation",
+        },
+        "metrics": {
+            "window_code": "24m",
+            "granularity": "monthly",
+            "metric_scale": "relative_index",
+            "is_relative_index": True,
+            "point_count": 3,
+            "expected_points": 3,
+            "missing_points": 0,
+            "coverage_ratio": 1.0,
+            "span_days": 61.0,
+        },
+        "points": [
+            {
+                "observation_id": 1,
+                "observed_at": "2026-09-01T00:00:00+00:00",
+                "value": 30.0,
+                "sma_short": None,
+                "sma_long": None,
+                "ema": 30.0,
+                "is_outlier": False,
+            },
+            {
+                "observation_id": 2,
+                "observed_at": "2026-10-01T00:00:00+00:00",
+                "value": 95.0,
+                "sma_short": None,
+                "sma_long": None,
+                "ema": 62.5,
+                "is_outlier": True,
+            },
+            {
+                "observation_id": 3,
+                "observed_at": "2026-11-01T00:00:00+00:00",
+                "value": 35.0,
+                "sma_short": 53.3333,
+                "sma_long": None,
+                "ema": 48.75,
+                "is_outlier": False,
+            },
+        ],
+        "warnings": [
+            "Synthetic sample data: observations are generated for demonstration and testing.",
+            "Values represent a relative index (0-100), not absolute search or sales volume.",
+        ],
+    }
+
+
+def test_api_client_topics_and_timeseries() -> None:
+    tid = str(uuid.uuid4())
+    backend = _MockBackend()
+    ts_payload = _sample_timeseries_payload(tid)
+    backend.topics = [ts_payload["topic"]]
+    backend.topic_details[tid] = {
+        "topic": ts_payload["topic"],
+        "trends": [],
+        "opportunities": [],
+    }
+    backend.topic_timeseries[tid] = ts_payload
+
+    client = MIPApiClient("http://api:8000", transport=httpx.MockTransport(backend))
+    topics = client.list_topics()
+    assert len(topics) == 1 and str(topics[0].id) == tid
+    detail = client.get_topic_detail(uuid.UUID(tid))
+    assert str(detail.topic.id) == tid
+    ts = client.get_topic_timeseries(
+        uuid.UUID(tid),
+        window_code="24m",
+        provider_code="sample_seed",
+        market_code="US",
+        metric_name="interest_index",
+        metric_scale="relative_index",
+        granularity="monthly",
+    )
+    assert ts.selected_series is not None and ts.selected_series.is_synthetic is True
+    assert len(ts.points) == 3
+
+
+def test_build_timeseries_figure_traces_and_empty_state() -> None:
+    from mip.api.schemas.analytics import TopicTimeSeriesResponse
+    from mip.dashboard.charts import build_timeseries_figure
+
+    tid = str(uuid.uuid4())
+    ts = TopicTimeSeriesResponse.model_validate(_sample_timeseries_payload(tid))
+    fig = build_timeseries_figure(ts)
+    trace_names = [t.name for t in fig.data]
+    assert "Observed" in trace_names
+    assert "SMA (3)" in trace_names
+    assert "EMA (3)" in trace_names
+    assert "Outlier" in trace_names
+    assert "0–100 relative index" in fig.layout.yaxis.title.text
+
+    empty_ts = ts.model_copy(update={"points": []})
+    empty_fig = build_timeseries_figure(empty_ts)
+    assert len(empty_fig.data) == 0
+
+
+def test_apptest_topic_explorer_renders_topic_and_chart() -> None:
+    tid = str(uuid.uuid4())
+    backend = _MockBackend()
+    ts_payload = _sample_timeseries_payload(tid)
+    backend.topics = [ts_payload["topic"]]
+    backend.topic_details[tid] = {
+        "topic": ts_payload["topic"],
+        "trends": [
+            {
+                "id": str(uuid.uuid4()),
+                "topic_id": tid,
+                "market_id": str(uuid.uuid4()),
+                "window_code": "24m",
+                "classification": "Seasonal",
+                "confidence": "HIGH",
+                "analytics_version": "v1.0",
+                "config_version": "v1.0",
+                "metrics_json": {"seasonality": {"is_seasonal": True, "peak_months": [10]}},
+                "computed_at": datetime(2026, 12, 11, 1, 0, tzinfo=UTC).isoformat(),
+            }
+        ],
+        "opportunities": [],
+    }
+    backend.topic_timeseries[tid] = ts_payload
+
+    settings = DashboardSettings(_env_file=None, MIP_AUTH_MODE="none")
+    at = _build_app_test(settings, httpx.MockTransport(backend)).run()
+    assert not at.exception
+    assert any("Topic Explorer" in h.value for h in at.header)
+    assert any("Synthetic sample data" in i.value for i in at.info)
+    assert any("relative index (0-100)" in w.value for w in at.warning)

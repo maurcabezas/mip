@@ -7,13 +7,20 @@ from typing import Literal, cast
 import httpx
 import streamlit as st
 
-from mip.api.schemas.analytics import AnalyticsJobRequest
+from mip.api.schemas.analytics import (
+    AnalyticsJobRequest,
+    SeriesDescriptorResponse,
+    TopicDetailResponse,
+    TopicResponse,
+    TrendClassificationResponse,
+)
 from mip.dashboard.api_client import DashboardApiError, DashboardAuthError, MIPApiClient
 from mip.dashboard.auth import (
     DashboardSession,
     clear_token_session,
     require_dashboard_session,
 )
+from mip.dashboard.charts import build_timeseries_figure
 from mip.dashboard.config import DashboardSettings, get_dashboard_settings
 
 _WINDOW_OPTIONS: tuple[Literal["30d", "90d", "6m", "12m", "24m", "5y"], ...] = (
@@ -221,6 +228,139 @@ def _render_job_monitor_section(client: MIPApiClient, session: DashboardSession)
     st.dataframe(rows, width="stretch", hide_index=True)
 
 
+def _pick_trend_for_window(
+    detail: TopicDetailResponse,
+    window_code: str,
+) -> TrendClassificationResponse | None:
+    """Select the persisted trend matching window_code, or the most recently computed one."""
+    matching = [t for t in detail.trends if t.window_code == window_code]
+    candidates = matching or detail.trends
+    if not candidates:
+        return None
+    return max(candidates, key=lambda t: t.computed_at)
+
+
+def _format_series_label(series: SeriesDescriptorResponse) -> str:
+    synth = " [synthetic]" if series.is_synthetic else ""
+    return (
+        f"{series.provider_code} | {series.market_code} | "
+        f"{series.metric_name} ({series.metric_scale}, {series.granularity}){synth}"
+    )
+
+
+def _render_topic_explorer_section(client: MIPApiClient, session: DashboardSession) -> None:
+    st.header("Topic Explorer")
+    try:
+        topics: list[TopicResponse] = client.list_topics(limit=500, offset=0)
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+        return
+
+    if not topics:
+        st.info(
+            "No topics found yet. Open the Operations tab to seed the sample dataset "
+            "or run ingestion and analytics."
+        )
+        return
+
+    search_col, topic_col, win_col = st.columns([2, 3, 1])
+    query = search_col.text_input("Search topics", value="", key="explorer_topic_search").strip()
+    filtered_topics = (
+        [t for t in topics if query.lower() in t.title.lower() or query.lower() in t.slug.lower()]
+        if query
+        else topics
+    )
+    if not filtered_topics:
+        st.warning(f"No topics matched '{query}'.")
+        return
+
+    topic_map = {t.title: t for t in filtered_topics}
+    selected_title = topic_col.selectbox(
+        "Select topic",
+        options=list(topic_map.keys()),
+        key="explorer_topic_select",
+    )
+    selected_topic = topic_map[selected_title]
+    window_code = win_col.selectbox(
+        "Window",
+        options=list(_WINDOW_OPTIONS),
+        index=4,
+        key="explorer_window_select",
+    )
+
+    try:
+        detail = client.get_topic_detail(selected_topic.id)
+        ts = client.get_topic_timeseries(selected_topic.id, window_code=window_code)
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+        return
+
+    if len(ts.available_series) > 1:
+        series_labels = [_format_series_label(s) for s in ts.available_series]
+        default_idx = 0
+        if ts.selected_series is not None:
+            for idx, s in enumerate(ts.available_series):
+                if s == ts.selected_series:
+                    default_idx = idx
+                    break
+        chosen_label = st.selectbox(
+            "Observation series (provider / market / metric)",
+            options=series_labels,
+            index=default_idx,
+            key=f"explorer_series_{selected_topic.id}",
+        )
+        chosen_series = ts.available_series[series_labels.index(chosen_label)]
+        if ts.selected_series != chosen_series:
+            try:
+                ts = client.get_topic_timeseries(
+                    selected_topic.id,
+                    window_code=window_code,
+                    market_code=chosen_series.market_code,
+                    provider_code=chosen_series.provider_code,
+                    metric_name=chosen_series.metric_name,
+                    metric_scale=chosen_series.metric_scale,
+                    granularity=chosen_series.granularity,
+                )
+            except DashboardApiError as exc:
+                _handle_api_error(exc, session)
+                return
+
+    if ts.selected_series is not None and ts.selected_series.is_synthetic:
+        st.info("Synthetic sample data: observations are generated for demonstration and testing.")
+
+    for warning in ts.warnings:
+        if "Synthetic sample data" not in warning:
+            st.warning(warning)
+
+    trend = _pick_trend_for_window(detail, window_code)
+    c1, c2, c3 = st.columns(3)
+    if trend is not None:
+        c1.metric("Classification", f"{trend.classification} ({trend.confidence})")
+        seas = trend.metrics_json.get("seasonality", {})
+        if isinstance(seas, dict) and seas.get("is_seasonal"):
+            peaks = seas.get("peak_months") or []
+            c2.metric("Seasonality", f"Seasonal (peaks: {', '.join(str(m) for m in peaks)})")
+        else:
+            c2.metric("Seasonality", "Non-seasonal / insufficient")
+    else:
+        c1.metric("Classification", "Not yet computed")
+        c2.metric("Seasonality", "Not yet computed")
+
+    if ts.metrics is not None:
+        c3.metric(
+            "Coverage",
+            f"{ts.metrics.point_count}/{ts.metrics.expected_points} "
+            f"({ts.metrics.coverage_ratio:.0%})",
+        )
+    else:
+        c3.metric("Coverage", "0/0")
+
+    if ts.points:
+        st.plotly_chart(build_timeseries_figure(ts), use_container_width=True)
+    else:
+        st.info("No observations available for the selected topic and series.")
+
+
 def render_dashboard(
     settings: DashboardSettings | None = None,
     *,
@@ -232,7 +372,7 @@ def render_dashboard(
 
     st.title("MIP — Market Intelligence Platform")
     st.caption(
-        f"Phase 4.1 Operations Dashboard · Mode: `{cfg.MIP_DEPLOYMENT_MODE}` · "
+        f"Phase 4.2 Market Intelligence Dashboard · Mode: `{cfg.MIP_DEPLOYMENT_MODE}` · "
         f"Auth: `{cfg.MIP_AUTH_MODE}`"
     )
 
@@ -253,10 +393,14 @@ def render_dashboard(
         transport=transport,
     )
 
-    _render_readiness_section(client, session)
-    _render_providers_section(client, session)
-    _render_actions_section(client, session)
-    _render_job_monitor_section(client, session)
+    explorer_tab, ops_tab = st.tabs(["Topic Explorer", "Operations"])
+    with explorer_tab:
+        _render_topic_explorer_section(client, session)
+    with ops_tab:
+        _render_readiness_section(client, session)
+        _render_providers_section(client, session)
+        _render_actions_section(client, session)
+        _render_job_monitor_section(client, session)
 
 
 def main() -> None:

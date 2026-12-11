@@ -7,7 +7,13 @@ from typing import Any, Literal
 
 import httpx
 
-from mip.api.schemas.analytics import AnalyticsJobRequest, AnalyticsJobStatusResponse
+from mip.api.schemas.analytics import (
+    AnalyticsJobRequest,
+    AnalyticsJobStatusResponse,
+    TopicDetailResponse,
+    TopicResponse,
+    TopicTimeSeriesResponse,
+)
 from mip.api.schemas.common import (
     AuthVerifyResponse,
     DetailedReadinessResponse,
@@ -174,3 +180,47 @@ class MIPApiClient:
             params["status"] = status
         data = self._request_json("GET", "/api/v1/analytics/jobs", params=params)
         return [AnalyticsJobStatusResponse.model_validate(item) for item in data]
+
+    def list_topics(self, *, limit: int = 500, offset: int = 0) -> list[TopicResponse]:
+        """List active market topics."""
+        data = self._request_json(
+            "GET",
+            "/api/v1/analytics/topics",
+            params={"limit": limit, "offset": offset},
+        )
+        return [TopicResponse.model_validate(item) for item in data]
+
+    def get_topic_detail(self, topic_id: uuid.UUID) -> TopicDetailResponse:
+        """Retrieve a topic with its trend classifications and opportunity scores."""
+        data = self._request_json("GET", f"/api/v1/analytics/topics/{topic_id}")
+        return TopicDetailResponse.model_validate(data)
+
+    def get_topic_timeseries(
+        self,
+        topic_id: uuid.UUID,
+        *,
+        window_code: Literal["30d", "90d", "6m", "12m", "24m", "5y"] = "24m",
+        market_code: str | None = None,
+        provider_code: str | None = None,
+        metric_name: str | None = None,
+        metric_scale: str | None = None,
+        granularity: str | None = None,
+    ) -> TopicTimeSeriesResponse:
+        """Retrieve historical time series for a topic with explicit series selection."""
+        params: dict[str, Any] = {"window_code": window_code}
+        if market_code is not None:
+            params["market_code"] = market_code
+        if provider_code is not None:
+            params["provider_code"] = provider_code
+        if metric_name is not None:
+            params["metric_name"] = metric_name
+        if metric_scale is not None:
+            params["metric_scale"] = metric_scale
+        if granularity is not None:
+            params["granularity"] = granularity
+        data = self._request_json(
+            "GET",
+            f"/api/v1/analytics/topics/{topic_id}/timeseries",
+            params=params,
+        )
+        return TopicTimeSeriesResponse.model_validate(data)
