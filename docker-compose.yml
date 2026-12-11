@@ -102,6 +102,47 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.dashboard
+    restart: unless-stopped
+    environment:
+      MIP_ENV: ${MIP_ENV:-development}
+      MIP_DEPLOYMENT_MODE: ${MIP_DEPLOYMENT_MODE:-localhost}
+      MIP_AUTH_MODE: ${MIP_AUTH_MODE:-none}
+      MIP_BIND_HOST: ${MIP_BIND_HOST:-127.0.0.1}
+      MIP_PUBLIC_URL: ${MIP_PUBLIC_URL:-http://localhost:8000}
+      MIP_API_BASE_URL: ${MIP_API_BASE_URL:-http://api:8000}
+      MIP_API_TIMEOUT_SECONDS: ${MIP_API_TIMEOUT_SECONDS:-10}
+      MIP_TRUSTED_IDENTITY_HEADER: ${MIP_TRUSTED_IDENTITY_HEADER:-Remote-User}
+      MIP_PROXY_SHARED_SECRET: ${MIP_PROXY_SHARED_SECRET:-}
+      MIP_API_AUTH_TOKEN: ${MIP_API_AUTH_TOKEN:-}
+      MIP_ALLOW_NON_LOOPBACK_PROXY_BIND: ${MIP_ALLOW_NON_LOOPBACK_PROXY_BIND:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+    ports:
+      - "${MIP_BIND_HOST:-127.0.0.1}:8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - mip_edge
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+
 networks:
   mip_edge:
     driver: bridge

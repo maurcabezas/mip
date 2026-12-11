@@ -37,6 +37,7 @@ from mip.storage.providers_repo import (
 from mip.storage.session import create_engine, create_session_factory
 
 logger = get_logger(__name__)
+MAX_JOBS_PER_HEARTBEAT_CYCLE = 20
 
 
 def write_heartbeat(path: str, timestamp: float | None = None) -> None:
@@ -214,9 +215,15 @@ async def run_worker(settings: Settings, stop_event: asyncio.Event | None = None
             if await ping_database(engine):
                 write_heartbeat(settings.MIP_WORKER_HEARTBEAT_PATH)
                 await reap_stale_jobs_and_collections(session_factory)
-                await process_one_job(
-                    session_factory, registry, worker_id=worker_id, settings=settings
-                )
+                for _ in range(MAX_JOBS_PER_HEARTBEAT_CYCLE):
+                    if shutdown_event.is_set():
+                        break
+                    processed = await process_one_job(
+                        session_factory, registry, worker_id=worker_id, settings=settings
+                    )
+                    if not processed:
+                        break
+                    write_heartbeat(settings.MIP_WORKER_HEARTBEAT_PATH)
             try:
                 await asyncio.wait_for(
                     shutdown_event.wait(),

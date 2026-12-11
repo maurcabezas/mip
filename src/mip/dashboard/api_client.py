@@ -1,0 +1,176 @@
+"""Typed HTTP client communicating strictly with FastAPI /api/v1 endpoints."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, Literal
+
+import httpx
+
+from mip.api.schemas.analytics import AnalyticsJobRequest, AnalyticsJobStatusResponse
+from mip.api.schemas.common import (
+    AuthVerifyResponse,
+    DetailedReadinessResponse,
+    HealthResponse,
+)
+from mip.api.schemas.ingestion import (
+    EnqueueJobResponse,
+    IngestionRunResponse,
+    ProviderSummaryResponse,
+)
+
+
+class DashboardApiError(RuntimeError):
+    """Sanitized error returned when communicating with the MIP FastAPI backend."""
+
+    def __init__(self, *, status_code: int | None, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.message = message
+
+
+class DashboardAuthError(DashboardApiError):
+    """Raised on 401/403 authentication failures from FastAPI."""
+
+
+def _extract_error_detail(response: httpx.Response) -> tuple[str, str]:
+    try:
+        payload = response.json()
+    except ValueError:
+        return "http_error", f"Backend returned HTTP {response.status_code}."
+    if isinstance(payload, dict):
+        code = str(payload.get("error_code") or "http_error")
+        detail = payload.get("message") or payload.get("detail")
+        if isinstance(detail, str) and detail.strip():
+            return code, detail.strip()
+    return "http_error", f"Backend returned HTTP {response.status_code}."
+
+
+class MIPApiClient:
+    """Stateless synchronous HTTP wrapper around the MIP FastAPI REST API."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        bearer_token: str | None = None,
+        timeout: float = 10.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self._bearer_token = bearer_token.strip() if bearer_token else None
+        self._timeout = timeout
+        self._transport = transport
+
+    def _build_headers(self) -> dict[str, str]:
+        headers = {
+            "Accept": "application/json",
+            "X-Request-ID": str(uuid.uuid4()),
+        }
+        if self._bearer_token:
+            headers["Authorization"] = f"Bearer {self._bearer_token}"
+        return headers
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        allowed_statuses: tuple[int, ...] = (200,),
+    ) -> Any:
+        try:
+            with httpx.Client(
+                base_url=self.base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            ) as client:
+                response = client.request(
+                    method,
+                    path,
+                    headers=self._build_headers(),
+                    json=json_body,
+                    params=params,
+                )
+        except httpx.HTTPError as exc:
+            raise DashboardApiError(
+                status_code=None,
+                error_code="connection_error",
+                message=f"Unable to reach MIP API ({type(exc).__name__}).",
+            ) from exc
+
+        if response.status_code in (401, 403):
+            code, msg = _extract_error_detail(response)
+            raise DashboardAuthError(status_code=response.status_code, error_code=code, message=msg)
+
+        if response.status_code not in allowed_statuses:
+            code, msg = _extract_error_detail(response)
+            raise DashboardApiError(status_code=response.status_code, error_code=code, message=msg)
+
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise DashboardApiError(
+                status_code=response.status_code,
+                error_code="invalid_json",
+                message="Backend returned a non-JSON response.",
+            ) from exc
+
+    def get_health(self) -> HealthResponse:
+        """Query public API liveness probe (/health)."""
+        data = self._request_json("GET", "/health")
+        return HealthResponse.model_validate(data)
+
+    def verify_auth(self) -> AuthVerifyResponse:
+        """Verify caller credentials against /api/v1/auth/verify."""
+        data = self._request_json("GET", "/api/v1/auth/verify")
+        return AuthVerifyResponse.model_validate(data)
+
+    def get_system_readiness(self) -> DetailedReadinessResponse:
+        """Retrieve authenticated database/pgvector/migration readiness diagnostics."""
+        data = self._request_json("GET", "/api/v1/system/readiness", allowed_statuses=(200, 503))
+        return DetailedReadinessResponse.model_validate(data)
+
+    def list_providers(self) -> list[ProviderSummaryResponse]:
+        """List registered providers and health snapshots."""
+        data = self._request_json("GET", "/api/v1/providers")
+        return [ProviderSummaryResponse.model_validate(item) for item in data]
+
+    def seed_sample_dataset(self) -> IngestionRunResponse:
+        """Trigger idempotent synthetic sample dataset seeding."""
+        data = self._request_json("POST", "/api/v1/ingestion/seed")
+        return IngestionRunResponse.model_validate(data)
+
+    def enqueue_analytics_job(self, request: AnalyticsJobRequest) -> EnqueueJobResponse:
+        """Submit a run_analytics or run_clustering job to background_jobs."""
+        data = self._request_json(
+            "POST",
+            "/api/v1/analytics/jobs",
+            json_body=request.model_dump(mode="json"),
+            allowed_statuses=(202,),
+        )
+        return EnqueueJobResponse.model_validate(data)
+
+    def get_analytics_job(self, job_id: uuid.UUID) -> AnalyticsJobStatusResponse:
+        """Fetch status for a single background analytics/clustering job."""
+        data = self._request_json("GET", f"/api/v1/analytics/jobs/{job_id}")
+        return AnalyticsJobStatusResponse.model_validate(data)
+
+    def list_analytics_jobs(
+        self,
+        *,
+        job_type: Literal["run_analytics", "run_clustering"] | None = None,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[AnalyticsJobStatusResponse]:
+        """List persisted analytics/clustering jobs with bounded pagination and filters."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if job_type is not None:
+            params["job_type"] = job_type
+        if status is not None:
+            params["status"] = status
+        data = self._request_json("GET", "/api/v1/analytics/jobs", params=params)
+        return [AnalyticsJobStatusResponse.model_validate(item) for item in data]

@@ -6,9 +6,9 @@ Licensed under the [Apache License 2.0](LICENSE). See [docs/README.md](docs/READ
 
 ---
 
-## Current Status: Phase 1 — Engineering Foundation
+## Current Status: Phase 4.1 — First Visible Application
 
-Phase 1 establishes the core Python 3.12 packaging, ADR-013 fail-fast configuration, redacted structured logging, async SQLAlchemy + `pgvector` Alembic migrations, FastAPI health/readiness/auth endpoints, minimal worker heartbeat, Docker Compose stack, and GitHub Actions CI.
+Phase 4.1 adds the HTTP-decoupled Streamlit operations dashboard (`:8501`, `Dockerfile.dashboard`) on top of MIP's Phase 1–3 ingestion, PostgreSQL `FOR UPDATE SKIP LOCKED` job queue, deterministic trend analytics, semantic clustering, and opportunity scoring backend.
 
 ---
 
@@ -23,10 +23,11 @@ Phase 1 establishes the core Python 3.12 packaging, ADR-013 fail-fast configurat
    uv lock
    docker compose up -d --build
    ```
-3. Verify health and readiness:
+3. Verify health, readiness, and the Streamlit dashboard:
    ```bash
    curl http://127.0.0.1:8000/health
    curl http://127.0.0.1:8000/ready
+   # Open http://127.0.0.1:8501 in your browser (or your configured MIP_BIND_HOST:8501 on LAN)
    ```
 
 ---
@@ -34,8 +35,8 @@ Phase 1 establishes the core Python 3.12 packaging, ADR-013 fail-fast configurat
 ## Local Development & Testing
 
 ```bash
-# Install exact locked dependencies
-uv sync --frozen
+# Install exact locked dependencies (add --extra dashboard when running Streamlit locally)
+uv sync --frozen --extra dev --extra dashboard
 
 # Lint, format check, and strict type check
 uv run ruff check .

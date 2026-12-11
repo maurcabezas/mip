@@ -29,6 +29,9 @@ Welcome to the **MIP (Market Intelligence Platform)** architecture and engineeri
 - [Opportunity Scoring Methodology](analytics/opportunity-scoring-methodology.md)
 - [Phase 3 Analytics & Intelligence Guide](analytics/phase-3-analytics-guide.md)
 
+## Dashboard & UI
+- [Phase 4.1 Decoupled Streamlit Dashboard Guide](dashboard/phase-4-1-dashboard-guide.md)
+
 ## Generative AI & LangGraph
 - [Generative AI Architecture](ai/ai-architecture.md)
 - [LangGraph Stateful Research Workflows](ai/langgraph-workflows.md)
