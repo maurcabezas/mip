@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -28,8 +29,8 @@ from mip.storage.analytics_repo import (
     list_topics,
     list_trend_classifications,
 )
-from mip.storage.jobs_repo import enqueue_job
-from mip.storage.models.jobs import BackgroundJob
+from mip.storage.jobs_repo import enqueue_job, list_background_jobs
+from mip.storage.models.jobs import BackgroundJob, JobStatus
 
 router = APIRouter(
     prefix="/api/v1/analytics",
@@ -58,6 +59,37 @@ async def enqueue_analytics_job(
     )
     await session.commit()
     return EnqueueJobResponse(enqueued=job is not None, background_job_id=job.id if job else None)
+
+
+@router.get("/jobs", response_model=list[AnalyticsJobStatusResponse])
+async def list_analytics_jobs(
+    job_type: Literal["run_analytics", "run_clustering"] | None = Query(default=None),
+    job_status: JobStatus | None = Query(default=None, alias="status"),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[AnalyticsJobStatusResponse]:
+    """List persisted analytics and clustering background jobs with bounded pagination."""
+    allowed_types = (job_type,) if job_type is not None else ("run_analytics", "run_clustering")
+    rows = await list_background_jobs(
+        session,
+        job_types=allowed_types,
+        status=job_status.value if job_status is not None else None,
+        limit=limit,
+        offset=offset,
+    )
+    return [
+        AnalyticsJobStatusResponse(
+            job_id=row.id,
+            job_type=row.job_type,
+            status=row.status,
+            attempts=row.attempts,
+            last_error=row.last_error,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+        for row in rows
+    ]
 
 
 @router.get("/jobs/{job_id}", response_model=AnalyticsJobStatusResponse)

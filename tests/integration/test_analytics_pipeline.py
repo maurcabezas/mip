@@ -142,6 +142,15 @@ async def test_analytics_worker_idempotency_embedding_cache_and_api(
         assert clusters_resp.status_code == 200
         assert len(clusters_resp.json()) >= 1
 
+        jobs_resp = await client.get("/api/v1/analytics/jobs?limit=2&offset=0")
+        assert jobs_resp.status_code == 200
+        jobs_payload = jobs_resp.json()
+        assert len(jobs_payload) == 2
+        assert all(j["status"] == "succeeded" for j in jobs_payload)
+        anl_only = await client.get("/api/v1/analytics/jobs?job_type=run_analytics&limit=10")
+        assert anl_only.status_code == 200
+        assert all(j["job_type"] == "run_analytics" for j in anl_only.json())
+
 
 @pytest.mark.asyncio
 async def test_phase3_migration_upgrade_downgrade_upgrade_and_hnsw_index(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -172,3 +173,28 @@ async def reap_expired_leases(
             job.scheduled_for = current
     await session.flush()
     return len(expired)
+
+
+async def list_background_jobs(
+    session: AsyncSession,
+    *,
+    job_types: Sequence[str] | None = None,
+    status: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> list[BackgroundJob]:
+    """List background jobs ordered newest-first with bounded pagination and optional filters."""
+    bounded_limit = max(1, min(limit, 100))
+    bounded_offset = max(0, offset)
+    stmt = select(BackgroundJob)
+    if job_types:
+        stmt = stmt.where(BackgroundJob.job_type.in_(list(job_types)))
+    if status is not None:
+        stmt = stmt.where(BackgroundJob.status == status)
+    stmt = (
+        stmt.order_by(BackgroundJob.created_at.desc(), BackgroundJob.id.desc())
+        .limit(bounded_limit)
+        .offset(bounded_offset)
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())

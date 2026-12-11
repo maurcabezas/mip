@@ -13,6 +13,7 @@ from mip.storage.jobs_repo import (
     complete_job,
     enqueue_job,
     fail_or_retry_job,
+    list_background_jobs,
     reap_expired_leases,
 )
 from mip.storage.models.jobs import BackgroundJob, JobStatus
@@ -134,3 +135,24 @@ async def test_reap_expired_leases_requeues_and_dead_letters() -> None:
     assert requeue_job.status == JobStatus.RETRY_SCHEDULED.value
     assert dead_job.status == JobStatus.DEAD_LETTER.value
     session.flush.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_list_background_jobs_applies_bounds_and_filters() -> None:
+    session = AsyncMock()
+    jobs = [_make_job(), _make_job(status=JobStatus.SUCCEEDED.value)]
+    res = MagicMock()
+    res.scalars.return_value.all.return_value = jobs
+    session.execute.return_value = res
+
+    rows = await list_background_jobs(
+        session,
+        job_types=("run_analytics", "run_clustering"),
+        status=JobStatus.SUCCEEDED.value,
+        limit=500,
+        offset=-10,
+    )
+    assert rows == jobs
+    stmt = session.execute.call_args.args[0]
+    assert stmt._limit_clause.value == 100
+    assert stmt._offset_clause.value == 0

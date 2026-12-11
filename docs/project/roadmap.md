@@ -5,6 +5,8 @@
 - **Status:** Approved (Phase 0 Specification — Implementation Pending)
 
 > Note: Complexity is estimated relatively (`Low`, `Medium`, `High`); calendar delivery dates are intentionally omitted per Phase 0 planning rules.
+>
+> **Lifecycle Update (Post-Phase 3):** Phase 3 consolidated Trend Analytics, Opportunity Scoring, and Core Semantic Clustering (`PR #14`). Phase 4 has been re-sequenced to deliver the **Streamlit + Plotly Dashboard MVP** incrementally (`4.1` First Visible Application → `4.2` Topic Explorer & Charts → `4.3` Opportunity Intelligence UI) ahead of LangGraph/GenAI workflows so product usability is validated early.
 
 ---
 
