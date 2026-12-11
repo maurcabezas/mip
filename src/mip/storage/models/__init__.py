@@ -1,5 +1,14 @@
 """ORM models for Phase 1 & Phase 2."""
 
+from mip.storage.models.analytics import (
+    ClusterMembership,
+    Embedding,
+    OpportunityScore,
+    SemanticCluster,
+    Topic,
+    TopicKeyword,
+    TrendClassification,
+)
 from mip.storage.models.audit import AuditEvent
 from mip.storage.models.catalog import GeographicMarket, Keyword
 from mip.storage.models.evidence import ContentEvidence
@@ -14,14 +23,21 @@ from mip.storage.models.providers import CollectionJob, Provider, ProviderConfig
 __all__ = [
     "AuditEvent",
     "BackgroundJob",
+    "ClusterMembership",
     "CollectionJob",
     "ContentEvidence",
     "DataQualityRecord",
+    "Embedding",
     "GeographicMarket",
     "JobStatus",
     "Keyword",
     "NormalizedObservation",
+    "OpportunityScore",
     "Provider",
     "ProviderConfig",
     "RawObservation",
+    "SemanticCluster",
+    "Topic",
+    "TopicKeyword",
+    "TrendClassification",
 ]

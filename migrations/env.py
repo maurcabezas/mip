@@ -15,15 +15,22 @@ from mip.storage.base import Base
 from mip.storage.models import (  # noqa: F401
     AuditEvent,
     BackgroundJob,
+    ClusterMembership,
     CollectionJob,
     ContentEvidence,
     DataQualityRecord,
+    Embedding,
     GeographicMarket,
     Keyword,
     NormalizedObservation,
+    OpportunityScore,
     Provider,
     ProviderConfig,
     RawObservation,
+    SemanticCluster,
+    Topic,
+    TopicKeyword,
+    TrendClassification,
 )
 
 config = context.config

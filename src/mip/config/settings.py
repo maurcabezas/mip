@@ -81,6 +81,14 @@ class Settings(BaseSettings):
     MIP_RSS_MAX_RESPONSE_BYTES: int = Field(default=10 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
     MIP_ALLOW_HTTP_FEEDS: bool = False
 
+    # Analytics & Semantic Clustering (Phase 3)
+    MIP_ANALYTICS_CONFIG_VERSION: str = "v1.0"
+    MIP_EMBEDDINGS_ENABLED: bool = False
+    MIP_EMBEDDING_PROVIDER: Literal["none", "local"] = "none"
+    MIP_EMBEDDING_MODEL: str = "intfloat/multilingual-e5-small"
+    MIP_CLUSTERING_SIMILARITY_THRESHOLD: float = Field(default=0.78, ge=0.0, le=1.0)
+    MIP_LEXICAL_SIMILARITY_THRESHOLD: float = Field(default=0.45, ge=0.0, le=1.0)
+
     @field_validator("MIP_API_AUTH_TOKEN", "MIP_PROXY_SHARED_SECRET", mode="before")
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:
