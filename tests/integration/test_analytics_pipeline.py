@@ -83,8 +83,28 @@ async def test_analytics_worker_idempotency_embedding_cache_and_api(
     async with session_factory() as session:
         t_count = (await session.execute(select(func.count(TrendClassification.id)))).scalar_one()
         o_count = (await session.execute(select(func.count(OpportunityScore.id)))).scalar_one()
-        assert t_count >= 1
-        assert o_count >= 1
+        assert t_count == 8
+        assert o_count == 8
+        labels = set(
+            (await session.execute(select(TrendClassification.classification))).scalars().all()
+        )
+        assert {
+            "Seasonal",
+            "Evergreen",
+            "Emerging",
+            "Rising",
+            "Declining",
+            "Event-driven",
+            "Unclassified",
+        } <= labels
+        scored_count = (
+            await session.execute(
+                select(func.count(OpportunityScore.id)).where(
+                    OpportunityScore.total_score.is_not(None)
+                )
+            )
+        ).scalar_one()
+        assert scored_count == 7
 
         # Re-running analytics must remain idempotent (no duplicate rows)
         await enqueue_job(
