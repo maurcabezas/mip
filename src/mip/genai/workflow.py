@@ -206,12 +206,12 @@ async def run_intelligence_workflow(
         status = state.get("status", "failed")
         retries = state.get("retry_count", 0)
         if status in ("succeeded", "provider_unavailable", "provider_disabled"):
-            return END
+            return str(END)
         if retries >= 1:
-            return END
+            return str(END)
         if state.get("feedback"):
             return "increment_retry"
-        return END
+        return str(END)
 
     async def increment_retry_node(state: _GraphState) -> dict[str, Any]:
         return {"retry_count": state.get("retry_count", 0) + 1}
