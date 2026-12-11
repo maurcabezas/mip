@@ -10,6 +10,7 @@ import httpx
 from mip.api.schemas.analytics import (
     AnalyticsJobRequest,
     AnalyticsJobStatusResponse,
+    SemanticClusterResponse,
     TopicDetailResponse,
     TopicResponse,
     TopicTimeSeriesResponse,
@@ -224,3 +225,12 @@ class MIPApiClient:
             params=params,
         )
         return TopicTimeSeriesResponse.model_validate(data)
+
+    def list_clusters(self, *, limit: int = 100, offset: int = 0) -> list[SemanticClusterResponse]:
+        """List current semantic or lexical topic clusters."""
+        data = self._request_json(
+            "GET",
+            "/api/v1/analytics/clusters",
+            params={"limit": limit, "offset": offset},
+        )
+        return [SemanticClusterResponse.model_validate(item) for item in data]

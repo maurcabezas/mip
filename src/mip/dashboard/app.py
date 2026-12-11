@@ -12,6 +12,7 @@ from mip.api.schemas.analytics import (
     SeriesDescriptorResponse,
     TopicDetailResponse,
     TopicResponse,
+    TopicTimeSeriesResponse,
     TrendClassificationResponse,
 )
 from mip.dashboard.api_client import DashboardApiError, DashboardAuthError, MIPApiClient
@@ -20,7 +21,11 @@ from mip.dashboard.auth import (
     clear_token_session,
     require_dashboard_session,
 )
-from mip.dashboard.charts import build_timeseries_figure
+from mip.dashboard.charts import (
+    build_comparison_figure,
+    build_timeseries_figure,
+    validate_series_compatibility,
+)
 from mip.dashboard.config import DashboardSettings, get_dashboard_settings
 
 _WINDOW_OPTIONS: tuple[Literal["30d", "90d", "6m", "12m", "24m", "5y"], ...] = (
@@ -359,6 +364,158 @@ def _render_topic_explorer_section(client: MIPApiClient, session: DashboardSessi
         st.plotly_chart(build_timeseries_figure(ts), use_container_width=True)
     else:
         st.info("No observations available for the selected topic and series.")
+
+    _render_clusters_section(client, session, selected_topic, topics)
+    _render_comparison_section(client, session, selected_topic, topics, ts, window_code)
+    _render_provenance_section(ts)
+
+
+def _render_clusters_section(
+    client: MIPApiClient,
+    session: DashboardSession,
+    selected_topic: TopicResponse,
+    topics: list[TopicResponse],
+) -> None:
+    with st.expander("Related Topics & Clusters", expanded=False):
+        try:
+            clusters = client.list_clusters(limit=100, offset=0)
+        except DashboardApiError as exc:
+            _handle_api_error(exc, session)
+            return
+
+        if not clusters:
+            st.info("No semantic or lexical clusters computed yet. Run clustering in Operations.")
+            return
+
+        matching = [
+            cl
+            for cl in clusters
+            if any(
+                m.subject_type == "topic" and m.subject_id == selected_topic.id for m in cl.members
+            )
+        ]
+        if not matching:
+            st.info(f"'{selected_topic.title}' is not currently a member of any cluster.")
+            return
+
+        topic_by_id = {t.id: t for t in topics}
+        for cl in matching:
+            is_lexical = cl.algorithm == "agglomerative_lexical"
+            algo_label = "Lexical (token+trigram)" if is_lexical else f"Semantic ({cl.algorithm})"
+            provider = cl.config_json.get("embedding_provider", "none")
+            model_name = cl.config_json.get("model_name", "n/a")
+            st.markdown(
+                f"**Cluster:** `{cl.label}` · **Method:** {algo_label} · "
+                f"**Embedding:** `{provider}` (`{model_name}`)"
+            )
+            for m in cl.members:
+                if m.subject_type != "topic":
+                    st.caption(f"Non-topic member ({m.subject_type}): `{m.subject_id}`")
+                    continue
+                member_topic = topic_by_id.get(m.subject_id)
+                if member_topic is None:
+                    st.caption(f"Unresolved topic member: `{m.subject_id}`")
+                    continue
+                if member_topic.id == selected_topic.id:
+                    continue
+                col_a, col_b = st.columns([4, 1])
+                col_a.write(
+                    f"- **{member_topic.title}** "
+                    f"(prob: {m.membership_prob:.2f}, dist: {m.distance_to_centroid:.2f})"
+                )
+                if col_b.button("Explore", key=f"btn_explore_{cl.id}_{member_topic.id}"):
+                    st.session_state["explorer_topic_select"] = member_topic.title
+                    st.rerun()
+
+
+def _render_comparison_section(
+    client: MIPApiClient,
+    session: DashboardSession,
+    selected_topic: TopicResponse,
+    topics: list[TopicResponse],
+    primary_ts: TopicTimeSeriesResponse,
+    window_code: Literal["30d", "90d", "6m", "12m", "24m", "5y"],
+) -> None:
+    with st.expander("Compatible Topic Comparison", expanded=False):
+        if primary_ts.selected_series is None or not primary_ts.points:
+            st.info("Select a topic with observations to compare against other topics.")
+            return
+        candidates = [t for t in topics if t.id != selected_topic.id]
+        if not candidates:
+            st.info("No other topics are available for comparison.")
+            return
+
+        cand_map = {t.title: t for t in candidates}
+        chosen_titles = st.multiselect(
+            "Compare with up to 3 compatible topics",
+            options=list(cand_map.keys()),
+            max_selections=3,
+            key=f"explorer_compare_{selected_topic.id}",
+        )
+        if not chosen_titles:
+            return
+
+        p_sel = primary_ts.selected_series
+        compatible: list[TopicTimeSeriesResponse] = []
+        for title in chosen_titles:
+            cand = cand_map[title]
+            try:
+                cand_ts = client.get_topic_timeseries(
+                    cand.id,
+                    window_code=window_code,
+                    market_code=p_sel.market_code,
+                    provider_code=p_sel.provider_code,
+                    metric_name=p_sel.metric_name,
+                    metric_scale=p_sel.metric_scale,
+                    granularity=p_sel.granularity,
+                )
+            except DashboardApiError as exc:
+                _handle_api_error(exc, session)
+                return
+
+            check = validate_series_compatibility(primary_ts, cand_ts)
+            if not check.compatible:
+                st.warning(check.reason or f"'{title}' is incompatible.")
+            else:
+                compatible.append(cand_ts)
+                if check.overlap_start and check.overlap_end:
+                    st.caption(
+                        f"Overlap with **{title}**: "
+                        f"{check.overlap_start.date()} → {check.overlap_end.date()}"
+                    )
+
+        if compatible:
+            st.plotly_chart(
+                build_comparison_figure(primary_ts, compatible),
+                use_container_width=True,
+            )
+
+
+def _render_provenance_section(ts: TopicTimeSeriesResponse) -> None:
+    with st.expander("Data Provenance & Evidence", expanded=False):
+        sel = ts.selected_series
+        if sel is None:
+            st.info("No series selected; provenance is unavailable.")
+            return
+        source_kind = "Synthetic sample dataset" if sel.is_synthetic else "External provider"
+        st.markdown(
+            f"- **Source:** `{sel.provider_code}` ({source_kind})\n"
+            f"- **Market / Metric:** `{sel.market_code}` · `{sel.metric_name}` "
+            f"(`{sel.metric_scale}`, `{sel.granularity}`)\n"
+            f"- **Available History:** {sel.history_start.date()} → {sel.history_end.date()} "
+            f"({sel.point_count} observations)"
+        )
+        if ts.metrics is not None:
+            st.markdown(
+                f"- **Window Coverage:** {ts.metrics.point_count}/{ts.metrics.expected_points} "
+                f"({ts.metrics.coverage_ratio:.0%}, {ts.metrics.missing_points} missing)\n"
+                f"- **Observation Evidence IDs:** {len(ts.metrics.evidence_observation_ids)} "
+                f"normalised observation(s)"
+            )
+        st.caption(
+            "Topic-linked RSS/Atom content evidence is not yet exposed by the API; "
+            "unrelated content evidence is not shown."
+        )
 
 
 def render_dashboard(

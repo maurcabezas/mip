@@ -35,6 +35,7 @@ class _MockBackend:
         self.topics: list[dict[str, Any]] = []
         self.topic_details: dict[str, dict[str, Any]] = {}
         self.topic_timeseries: dict[str, dict[str, Any]] = {}
+        self.clusters: list[dict[str, Any]] = []
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.jobs: list[dict[str, Any]] = [
             {
@@ -127,6 +128,9 @@ class _MockBackend:
                     "items_quarantined": 0,
                 },
             )
+
+        if path == "/api/v1/analytics/clusters" and request.method == "GET":
+            return httpx.Response(200, json=self.clusters)
 
         if path == "/api/v1/analytics/topics" and request.method == "GET":
             return httpx.Response(200, json=self.topics)
@@ -546,3 +550,120 @@ def test_apptest_topic_explorer_renders_topic_and_chart() -> None:
     assert any("Topic Explorer" in h.value for h in at.header)
     assert any("Synthetic sample data" in i.value for i in at.info)
     assert any("relative index (0-100)" in w.value for w in at.warning)
+
+
+def test_api_client_list_clusters() -> None:
+    backend = _MockBackend()
+    cid = str(uuid.uuid4())
+    rid = str(uuid.uuid4())
+    tid = str(uuid.uuid4())
+    backend.clusters = [
+        {
+            "id": cid,
+            "run_id": rid,
+            "label": "botanical",
+            "algorithm": "agglomerative_lexical",
+            "algorithm_version": "v1.0",
+            "config_json": {"embedding_provider": "none", "model_name": "none"},
+            "coherence_score": 0.82,
+            "member_count": 1,
+            "members": [
+                {
+                    "subject_type": "topic",
+                    "subject_id": tid,
+                    "distance_to_centroid": 0.1,
+                    "membership_prob": 0.9,
+                }
+            ],
+            "created_at": datetime(2026, 12, 11, 1, 0, tzinfo=UTC).isoformat(),
+        }
+    ]
+    client = MIPApiClient("http://api:8000", transport=httpx.MockTransport(backend))
+    clusters = client.list_clusters()
+    assert len(clusters) == 1
+    assert clusters[0].algorithm == "agglomerative_lexical"
+    assert clusters[0].members[0].subject_type == "topic"
+
+
+def test_validate_series_compatibility_and_comparison_figure() -> None:
+    from mip.api.schemas.analytics import TopicTimeSeriesResponse
+    from mip.dashboard.charts import build_comparison_figure, validate_series_compatibility
+
+    tid1 = str(uuid.uuid4())
+    tid2 = str(uuid.uuid4())
+    primary = TopicTimeSeriesResponse.model_validate(_sample_timeseries_payload(tid1))
+    compat_payload = _sample_timeseries_payload(tid2)
+    compat_payload["topic"]["title"] = "botanical wall art"
+    compatible = TopicTimeSeriesResponse.model_validate(compat_payload)
+
+    res_ok = validate_series_compatibility(primary, compatible)
+    assert res_ok.compatible is True
+    assert res_ok.overlap_start is not None and res_ok.overlap_end is not None
+
+    fig = build_comparison_figure(primary, [compatible])
+    assert [t.name for t in fig.data] == ["halloween gothic t-shirt", "botanical wall art"]
+
+    incompat_payload = _sample_timeseries_payload(tid2)
+    incompat_payload["selected_series"]["metric_scale"] = "absolute_count"
+    incompatible = TopicTimeSeriesResponse.model_validate(incompat_payload)
+    res_bad = validate_series_compatibility(primary, incompatible)
+    assert res_bad.compatible is False
+    assert res_bad.reason is not None and "Incompatible series" in res_bad.reason
+
+    non_overlap_payload = _sample_timeseries_payload(tid2)
+    for pt in non_overlap_payload["points"]:
+        pt["observed_at"] = pt["observed_at"].replace("2026-", "2024-")
+    non_overlap = TopicTimeSeriesResponse.model_validate(non_overlap_payload)
+    res_no_overlap = validate_series_compatibility(primary, non_overlap)
+    assert res_no_overlap.compatible is False
+    assert (
+        res_no_overlap.reason is not None and "no overlapping date range" in res_no_overlap.reason
+    )
+
+
+def test_apptest_clusters_and_provenance_sections() -> None:
+    tid1 = str(uuid.uuid4())
+    tid2 = str(uuid.uuid4())
+    backend = _MockBackend()
+    ts1 = _sample_timeseries_payload(tid1)
+    ts2 = _sample_timeseries_payload(tid2)
+    ts2["topic"]["title"] = "botanical wall art"
+    backend.topics = [ts1["topic"], ts2["topic"]]
+    backend.topic_details = {
+        tid1: {"topic": ts1["topic"], "trends": [], "opportunities": []},
+        tid2: {"topic": ts2["topic"], "trends": [], "opportunities": []},
+    }
+    backend.topic_timeseries = {tid1: ts1, tid2: ts2}
+    backend.clusters = [
+        {
+            "id": str(uuid.uuid4()),
+            "run_id": str(uuid.uuid4()),
+            "label": "seasonal-cluster",
+            "algorithm": "agglomerative_lexical",
+            "algorithm_version": "v1.0",
+            "config_json": {"embedding_provider": "none", "model_name": "none"},
+            "coherence_score": 0.75,
+            "member_count": 2,
+            "members": [
+                {
+                    "subject_type": "topic",
+                    "subject_id": tid1,
+                    "distance_to_centroid": 0.1,
+                    "membership_prob": 0.9,
+                },
+                {
+                    "subject_type": "topic",
+                    "subject_id": tid2,
+                    "distance_to_centroid": 0.2,
+                    "membership_prob": 0.85,
+                },
+            ],
+            "created_at": datetime(2026, 12, 11, 1, 0, tzinfo=UTC).isoformat(),
+        }
+    ]
+
+    settings = DashboardSettings(_env_file=None, MIP_AUTH_MODE="none")
+    at = _build_app_test(settings, httpx.MockTransport(backend)).run()
+    assert not at.exception
+    assert any("Lexical (token+trigram)" in m.value for m in at.markdown)
+    assert any("Synthetic sample dataset" in m.value for m in at.markdown)
