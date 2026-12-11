@@ -23,7 +23,7 @@ jobs:
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" \
             fetch --no-tags --prune --depth=1 origin "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
       - run: uv sync --frozen --extra dev --extra dashboard --extra genai
@@ -44,7 +44,7 @@ jobs:
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" \
             fetch --no-tags --prune --depth=1 origin "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
       - run: uv sync --frozen --extra dev --extra dashboard --extra genai
@@ -79,7 +79,7 @@ jobs:
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" \
             fetch --no-tags --prune --depth=1 origin "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
       - run: uv sync --frozen --extra dev
@@ -101,7 +101,7 @@ jobs:
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" \
             fetch --no-tags --prune origin "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
       - run: uv sync --frozen --extra dev --extra dashboard --extra genai
