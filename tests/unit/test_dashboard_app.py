@@ -36,6 +36,7 @@ class _MockBackend:
         self.topic_details: dict[str, dict[str, Any]] = {}
         self.topic_timeseries: dict[str, dict[str, Any]] = {}
         self.clusters: list[dict[str, Any]] = []
+        self.reports: dict[str, dict[str, Any]] = {}
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.jobs: list[dict[str, Any]] = [
             {
@@ -128,6 +129,97 @@ class _MockBackend:
                     "items_quarantined": 0,
                 },
             )
+
+        if path == "/api/v1/reports" and request.method == "GET":
+            summaries = [
+                {k: v for k, v in r.items() if k != "report"} for r in self.reports.values()
+            ]
+            return httpx.Response(200, json=summaries)
+
+        if path == "/api/v1/reports" and request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            rid = str(uuid.uuid4())
+            now_iso = datetime(2026, 12, 11, 12, 0, tzinfo=UTC).isoformat()
+            tid = body["topic_id"]
+            report_obj = {
+                "report_schema_version": "v1.0",
+                "topic_id": tid,
+                "topic_slug": "halloween-gothic-t-shirt",
+                "topic_title": "halloween gothic t-shirt",
+                "requested_window": body.get("window_code", "24m"),
+                "generated_at": now_iso,
+                "analytics_version": "v1.0",
+                "scoring_formula_version": "v1.0",
+                "config_version": "v1.0",
+                "classification": "Seasonal",
+                "classification_confidence": "HIGH",
+                "opportunity_score": 72.5,
+                "opportunity_confidence": "MEDIUM",
+                "opportunity_band": "HIGH",
+                "provenance": {
+                    "provider_code": "sample_seed",
+                    "market_code": "US",
+                    "metric_name": "interest_index",
+                    "metric_scale": "relative_index",
+                    "granularity": "monthly",
+                    "is_synthetic": True,
+                    "is_relative_index": True,
+                    "available_series_count": 1,
+                    "selected_series_filters": {},
+                    "evidence_observation_ids": [1, 2, 3],
+                },
+                "limitations": {
+                    "requested_window": body.get("window_code", "24m"),
+                    "point_count": 3,
+                    "expected_points": 3,
+                    "missing_points": 0,
+                    "coverage_ratio": 1.0,
+                    "missing_opportunity_dimensions": ["competition"],
+                    "insufficient_data_reasons": [],
+                    "warnings": ["Synthetic sample data: test"],
+                },
+                "sections": [
+                    {
+                        "key": "overview",
+                        "title": "Topic Overview & Classification",
+                        "summary": "Classified as Seasonal.",
+                        "metrics": {"classification": "Seasonal"},
+                        "insights": [],
+                    }
+                ],
+            }
+            full = {
+                "report_id": rid,
+                "topic_id": tid,
+                "market_code": "US",
+                "window_code": body.get("window_code", "24m"),
+                "report_schema_version": "v1.0",
+                "analytics_version": "v1.0",
+                "scoring_formula_version": "v1.0",
+                "config_version": "v1.0",
+                "is_synthetic": True,
+                "created_at": now_iso,
+                "report": report_obj,
+            }
+            self.reports[rid] = full
+            return httpx.Response(201, json=full)
+
+        if path.startswith("/api/v1/reports/") and path.endswith("/export"):
+            rid = path.split("/")[-2]
+            if rid not in self.reports:
+                return httpx.Response(404, json={"detail": "Report not found."})
+            fmt = request.url.params.get("format", "markdown")
+            if fmt == "json":
+                return httpx.Response(200, json=self.reports[rid]["report"])
+            return httpx.Response(
+                200, text="# Market Intelligence Report: halloween gothic t-shirt"
+            )
+
+        if path.startswith("/api/v1/reports/") and request.method == "GET":
+            rid = path.split("/")[-1]
+            if rid in self.reports:
+                return httpx.Response(200, json=self.reports[rid])
+            return httpx.Response(404, json={"detail": "Report not found."})
 
         if path == "/api/v1/analytics/clusters" and request.method == "GET":
             return httpx.Response(200, json=self.clusters)
@@ -667,3 +759,33 @@ def test_apptest_clusters_and_provenance_sections() -> None:
     assert not at.exception
     assert any("Lexical (token+trigram)" in m.value for m in at.markdown)
     assert any("Synthetic sample dataset" in m.value for m in at.markdown)
+
+
+def test_api_client_reports_and_apptest_reports_tab() -> None:
+    from mip.api.schemas.reports import GenerateReportRequest
+
+    tid = str(uuid.uuid4())
+    backend = _MockBackend()
+    ts_payload = _sample_timeseries_payload(tid)
+    backend.topics = [ts_payload["topic"]]
+    backend.topic_details[tid] = {"topic": ts_payload["topic"], "trends": [], "opportunities": []}
+    backend.topic_timeseries[tid] = ts_payload
+
+    client = MIPApiClient("http://api:8000", transport=httpx.MockTransport(backend))
+    created = client.generate_report(
+        GenerateReportRequest(topic_id=uuid.UUID(tid), window_code="24m")
+    )
+    assert created.is_synthetic is True
+    assert len(client.list_reports()) == 1
+    fetched = client.get_report(created.report_id)
+    assert fetched.report_id == created.report_id
+    md_text = client.export_report(created.report_id, export_format="markdown")
+    assert "# Market Intelligence Report:" in md_text
+    json_text = client.export_report(created.report_id, export_format="json")
+    assert "halloween-gothic-t-shirt" in json_text
+
+    settings = DashboardSettings(_env_file=None, MIP_AUTH_MODE="none")
+    at = _build_app_test(settings, httpx.MockTransport(backend)).run()
+    assert not at.exception
+    assert any("Market Intelligence Reports" in h.value for h in at.header)
+    assert any("Classified as Seasonal." in m.value for m in at.markdown)
