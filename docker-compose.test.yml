@@ -1,16 +1,36 @@
-# Test-only Docker Compose override for running integration tests on the Linux server.
-# Publishes PostgreSQL strictly on host loopback (127.0.0.1:5433) — NEVER on LAN interfaces.
+# Standalone Ephemeral Integration-Test PostgreSQL + pgvector stack (project: mip-test).
+# Never layered onto production docker-compose.yml; uses loopback 127.0.0.1:5435 and tmpfs storage.
 # Usage:
-#   docker compose -f docker-compose.yml -f docker-compose.test.yml up -d postgres
+#   docker compose -p mip-test -f docker-compose.test.yml up -d --wait
+#   TEST_DATABASE_ADMIN_URL=postgresql://mip_test:mip-local-test-only@127.0.0.1:5435/mip_test uv run pytest tests/integration -m integration -v
+#   docker compose -p mip-test -f docker-compose.test.yml down
+name: mip-test
 
 services:
   postgres:
+    image: pgvector/pgvector:pg16
+    restart: "no"
+    environment:
+      POSTGRES_DB: mip_test
+      POSTGRES_USER: mip_test
+      POSTGRES_PASSWORD: mip-local-test-only
+      TZ: UTC
+      PGTZ: UTC
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${MIP_TEST_PG_PORT:-5435}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data:rw,noexec,nosuid,size=512m
     networks:
-      - mip_internal
-      - mip_test_loopback
+      - mip_test_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mip_test -d mip_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
 
 networks:
-  mip_test_loopback:
+  mip_test_net:
     driver: bridge

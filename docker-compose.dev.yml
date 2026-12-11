@@ -1,0 +1,36 @@
+# Standalone Development PostgreSQL + pgvector stack (project: mip-dev).
+# Completely independent of production docker-compose.yml (mip) and test docker-compose.test.yml (mip-test).
+# Usage: ./run_dev.sh  (or: docker compose -p mip-dev -f docker-compose.dev.yml --env-file .env.dev up -d)
+name: mip-dev
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mip_dev}
+      POSTGRES_USER: ${POSTGRES_USER:-mip_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mip-local-dev-only}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - pg_dev_data:/var/lib/postgresql/data
+    networks:
+      - mip_dev_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mip_dev} -d ${POSTGRES_DB:-mip_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  mip_dev_net:
+    driver: bridge
+
+volumes:
+  pg_dev_data:

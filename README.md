@@ -12,22 +12,28 @@ Phase 4.1 adds the HTTP-decoupled Streamlit operations dashboard (`:8501`, `Dock
 
 ---
 
-## Local Quickstart (Docker Compose)
+## Development Workflow (`./run_dev.sh`)
 
-1. Copy the environment template and set a non-default `POSTGRES_PASSWORD` for persistent deployments:
+Run FastAPI (`--reload` on `:8005`), Streamlit (`:8502`), and the worker natively via `uv` against an isolated `mip-dev` PostgreSQL container (`127.0.0.1:5434`, volume `pg_dev_data`):
+
+```bash
+cp .env.dev.example .env.dev
+./run_dev.sh
+```
+
+`run_dev.sh` sets `MIP_ENV_FILE=.env.dev` so development processes never inherit production `.env` settings, and uses `setsid` process groups for clean `Ctrl+C` shutdown.
+
+---
+
+## Production Deployment (`./deploy.sh`)
+
+1. Copy the environment template and configure production settings & strong secrets:
    ```bash
    cp .env.example .env
    ```
-2. Generate the lockfile (if not yet present) and start the core stack:
+2. Run the manual deployment script (validates `.env` and Compose config, builds images, preserves `mip_pg_data`, prints the `pg_dump -Fc` backup command, requires explicit `'yes'` confirmation before running migrations, and selectively updates `api`, `worker`, and `dashboard`):
    ```bash
-   uv lock
-   docker compose up -d --build
-   ```
-3. Verify health, readiness, and the Streamlit dashboard:
-   ```bash
-   curl http://127.0.0.1:8000/health
-   curl http://127.0.0.1:8000/ready
-   # Open http://127.0.0.1:8501 in your browser (or your configured MIP_BIND_HOST:8501 on LAN)
+   ./deploy.sh
    ```
 
 ---
@@ -46,27 +52,11 @@ uv run mypy src tests
 # Offline unit tests (>= 80% coverage)
 uv run pytest tests/unit --cov=mip --cov-fail-under=80
 
-# PostgreSQL + pgvector integration tests (uses test-only loopback 127.0.0.1:5433)
-docker compose -f docker-compose.yml -f docker-compose.test.yml up -d postgres
-TEST_DATABASE_ADMIN_URL=$(python3 -c '
-from urllib.parse import quote_plus
-env = {}
-for line in open(".env"):
-    line = line.strip()
-    if line and not line.startswith("#") and "=" in line:
-        k, v = line.split("=", 1)
-        env[k.strip()] = v.strip().strip("\x27\"")
-u, p = quote_plus(env["POSTGRES_USER"]), quote_plus(env["POSTGRES_PASSWORD"])
-print(f"postgresql://{u}:{p}@127.0.0.1:5433/postgres")
-') uv run pytest tests/integration -m integration -v
-
-# Restore normal unpublished PostgreSQL networking & verify port 5432 is not published
-docker compose up -d --force-recreate postgres
-docker inspect "$(docker compose ps -q postgres)" \
-  --format '{{json .NetworkSettings.Ports}}'
-docker network ls \
-  --filter label=com.docker.compose.network=mip_test_loopback \
-  -q | xargs -r docker network rm
+# Isolated PostgreSQL + pgvector integration tests (standalone mip-test on 127.0.0.1:5435, tmpfs)
+docker compose -p mip-test -f docker-compose.test.yml up -d --wait
+TEST_DATABASE_ADMIN_URL=postgresql://mip_test:mip-local-test-only@127.0.0.1:5435/mip_test \
+  uv run pytest tests/integration -m integration -v
+docker compose -p mip-test -f docker-compose.test.yml down
 ```
 
 ### Updating Dependencies (`uv.lock`)
