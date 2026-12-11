@@ -95,7 +95,24 @@ class Settings(BaseSettings):
     MIP_CLUSTERING_SIMILARITY_THRESHOLD: float = Field(default=0.78, ge=0.0, le=1.0)
     MIP_LEXICAL_SIMILARITY_THRESHOLD: float = Field(default=0.45, ge=0.0, le=1.0)
 
-    @field_validator("MIP_API_AUTH_TOKEN", "MIP_PROXY_SHARED_SECRET", mode="before")
+    # GenAI Intelligence Layer (Phase 5)
+    MIP_LLM_PROVIDER: Literal["none", "ollama", "gemini", "openai"] = "none"
+    MIP_ALLOW_CLOUD_LLM: bool = False
+    MIP_OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
+    MIP_OLLAMA_MODEL: str = "llama3.2"
+    MIP_GEMINI_API_KEY: SecretStr | None = None
+    MIP_GEMINI_MODEL: str = "gemini-2.5-flash"
+    MIP_OPENAI_API_KEY: SecretStr | None = None
+    MIP_OPENAI_MODEL: str = "gpt-4o-mini"
+    MIP_LLM_TIMEOUT_SECONDS: float = Field(default=30.0, ge=1.0, le=300.0)
+
+    @field_validator(
+        "MIP_API_AUTH_TOKEN",
+        "MIP_PROXY_SHARED_SECRET",
+        "MIP_GEMINI_API_KEY",
+        "MIP_OPENAI_API_KEY",
+        mode="before",
+    )
     @classmethod
     def _empty_secret_to_none(cls, value: object) -> object:
         if isinstance(value, str) and value.strip() == "":
@@ -119,6 +136,8 @@ class Settings(BaseSettings):
             "MIP_PROXY_SHARED_SECRET",
             "POSTGRES_PASSWORD",
             "DATABASE_URL",
+            "MIP_GEMINI_API_KEY",
+            "MIP_OPENAI_API_KEY",
         )
         for field_name in secret_fields:
             secret_val = _read_secret_file(field_name)
@@ -157,6 +176,19 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "MIP_API_AUTH_TOKEN must be at least 32 characters in production mode."
                 )
+
+        if self.MIP_LLM_PROVIDER in ("gemini", "openai") and not self.MIP_ALLOW_CLOUD_LLM:
+            raise ValueError(
+                f"Cloud LLM provider '{self.MIP_LLM_PROVIDER}' requires MIP_ALLOW_CLOUD_LLM=True."
+            )
+        if self.MIP_LLM_PROVIDER == "gemini" and not (
+            self.MIP_GEMINI_API_KEY and self.MIP_GEMINI_API_KEY.get_secret_value()
+        ):
+            raise ValueError("MIP_GEMINI_API_KEY is required when MIP_LLM_PROVIDER='gemini'.")
+        if self.MIP_LLM_PROVIDER == "openai" and not (
+            self.MIP_OPENAI_API_KEY and self.MIP_OPENAI_API_KEY.get_secret_value()
+        ):
+            raise ValueError("MIP_OPENAI_API_KEY is required when MIP_LLM_PROVIDER='openai'.")
 
         if self.MIP_AUTH_MODE == "reverse_proxy" and not self.MIP_TRUSTED_PROXY_CIDRS:
             raise ValueError(
