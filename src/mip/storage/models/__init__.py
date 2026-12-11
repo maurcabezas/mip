@@ -19,6 +19,7 @@ from mip.storage.models.observations import (
     RawObservation,
 )
 from mip.storage.models.providers import CollectionJob, Provider, ProviderConfig
+from mip.storage.models.reports import MarketReportRecord
 
 __all__ = [
     "AuditEvent",
@@ -31,6 +32,7 @@ __all__ = [
     "GeographicMarket",
     "JobStatus",
     "Keyword",
+    "MarketReportRecord",
     "NormalizedObservation",
     "OpportunityScore",
     "Provider",
