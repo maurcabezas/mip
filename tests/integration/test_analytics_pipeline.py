@@ -162,6 +162,14 @@ async def test_analytics_worker_idempotency_embedding_cache_and_api(
         assert clusters_resp.status_code == 200
         assert len(clusters_resp.json()) >= 1
 
+        ts_resp = await client.get(f"/api/v1/analytics/topics/{tid}/timeseries?window_code=24m")
+        assert ts_resp.status_code == 200
+        ts_body = ts_resp.json()
+        assert ts_body["selected_series"]["is_synthetic"] is True
+        assert ts_body["moving_average_config"]["sma_short_window"] == 3
+        assert len(ts_body["points"]) >= 1
+        assert ts_body["metrics"] is not None
+
         jobs_resp = await client.get("/api/v1/analytics/jobs?limit=2&offset=0")
         assert jobs_resp.status_code == 200
         jobs_payload = jobs_resp.json()

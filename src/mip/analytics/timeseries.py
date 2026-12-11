@@ -69,6 +69,75 @@ class TimeSeriesMetrics(BaseModel):
     evidence_observation_ids: list[int] = Field(default_factory=list)
 
 
+class MovingAveragePoint(BaseModel):
+    """Per-point moving-average and outlier overlay values."""
+
+    sma_short: float | None = None
+    sma_long: float | None = None
+    ema: float
+    is_outlier: bool = False
+
+
+def moving_average_windows(
+    granularity: Literal["daily", "weekly", "monthly"],
+) -> tuple[int, int]:
+    """Return (sma_short_window, sma_long_window) for the given granularity."""
+    if granularity == "monthly":
+        return (3, 12)
+    return (7, 30)
+
+
+def compute_moving_average_series(
+    values: list[float],
+    *,
+    granularity: Literal["daily", "weekly", "monthly"],
+    thresholds: AnalyticsThresholds | None = None,
+) -> list[MovingAveragePoint]:
+    """Compute per-point SMA, EMA, and outlier flags matching analyze_timeseries()."""
+    if not values:
+        return []
+    cfg = thresholds or AnalyticsThresholds()
+    short_win, long_win = moving_average_windows(granularity)
+    alpha = 2.0 / (short_win + 1.0)
+
+    median_val = float(statistics.median(values))
+    abs_devs = [abs(v - median_val) for v in values]
+    mad = float(statistics.median(abs_devs))
+    mean_ad = float(statistics.fmean(abs_devs)) if abs_devs else 0.0
+
+    results: list[MovingAveragePoint] = []
+    ema_current = values[0]
+    for i, val in enumerate(values):
+        if i > 0:
+            ema_current = alpha * val + (1.0 - alpha) * ema_current
+        sma_s = (
+            round(float(statistics.fmean(values[i - short_win + 1 : i + 1])), 4)
+            if i + 1 >= short_win
+            else None
+        )
+        sma_l = (
+            round(float(statistics.fmean(values[i - long_win + 1 : i + 1])), 4)
+            if i + 1 >= long_win
+            else None
+        )
+        dev = abs_devs[i]
+        if mad > cfg.baseline_epsilon:
+            z = 0.6745 * dev / mad
+        elif mean_ad > cfg.baseline_epsilon:
+            z = dev / (1.253314 * mean_ad)
+        else:
+            z = 0.0
+        results.append(
+            MovingAveragePoint(
+                sma_short=sma_s,
+                sma_long=sma_l,
+                ema=round(ema_current, 4),
+                is_outlier=(z >= cfg.anomaly_mad_zscore),
+            )
+        )
+    return results
+
+
 def _theil_sen_slope(values: list[float]) -> float:
     """Compute robust Theil-Sen median pairwise slope."""
     n = len(values)

@@ -24,7 +24,7 @@ from mip.storage.models.analytics import (
     TrendClassification,
 )
 from mip.storage.models.catalog import GeographicMarket, Keyword
-from mip.storage.models.observations import NormalizedObservation
+from mip.storage.models.observations import NormalizedObservation, RawObservation
 from mip.storage.models.providers import Provider
 
 
@@ -115,6 +115,33 @@ async def get_topic_market_count(session: AsyncSession, *, topic_id: uuid.UUID) 
         .where(TopicKeyword.topic_id == topic_id, NormalizedObservation.is_current.is_(True))
     )
     return int((await session.execute(stmt)).scalar_one())
+
+
+async def list_topic_timeseries_rows(
+    session: AsyncSession,
+    *,
+    topic_id: uuid.UUID,
+) -> list[tuple[NormalizedObservation, str, str, dict[str, Any]]]:
+    """Fetch current observations with provider, market, and raw source metadata for a topic."""
+    stmt = (
+        select(
+            NormalizedObservation,
+            Provider.code,
+            GeographicMarket.country_code,
+            RawObservation.source_metadata_json,
+        )
+        .join(TopicKeyword, TopicKeyword.keyword_id == NormalizedObservation.keyword_id)
+        .join(Provider, Provider.id == NormalizedObservation.provider_id)
+        .join(GeographicMarket, GeographicMarket.id == NormalizedObservation.market_id)
+        .join(RawObservation, RawObservation.id == NormalizedObservation.raw_id)
+        .where(
+            TopicKeyword.topic_id == topic_id,
+            NormalizedObservation.is_current.is_(True),
+        )
+        .order_by(NormalizedObservation.observed_at.asc(), NormalizedObservation.id.asc())
+    )
+    res = await session.execute(stmt)
+    return [(row[0], str(row[1]), str(row[2]), dict(row[3] or {})) for row in res.all()]
 
 
 async def upsert_trend_classification(
