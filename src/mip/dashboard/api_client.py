@@ -25,6 +25,11 @@ from mip.api.schemas.ingestion import (
     IngestionRunResponse,
     ProviderSummaryResponse,
 )
+from mip.api.schemas.reports import (
+    GenerateReportRequest,
+    MarketReportResponse,
+    MarketReportSummaryResponse,
+)
 
 
 class DashboardApiError(RuntimeError):
@@ -124,6 +129,43 @@ class MIPApiClient:
                 error_code="invalid_json",
                 message="Backend returned a non-JSON response.",
             ) from exc
+
+    def _request_text(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        allowed_statuses: tuple[int, ...] = (200,),
+    ) -> str:
+        try:
+            with httpx.Client(
+                base_url=self.base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            ) as client:
+                response = client.request(
+                    method,
+                    path,
+                    headers=self._build_headers(),
+                    params=params,
+                )
+        except httpx.HTTPError as exc:
+            raise DashboardApiError(
+                status_code=None,
+                error_code="connection_error",
+                message=f"Unable to reach MIP API ({type(exc).__name__}).",
+            ) from exc
+
+        if response.status_code in (401, 403):
+            code, msg = _extract_error_detail(response)
+            raise DashboardAuthError(status_code=response.status_code, error_code=code, message=msg)
+
+        if response.status_code not in allowed_statuses:
+            code, msg = _extract_error_detail(response)
+            raise DashboardApiError(status_code=response.status_code, error_code=code, message=msg)
+
+        return response.text
 
     def get_health(self) -> HealthResponse:
         """Query public API liveness probe (/health)."""
@@ -234,3 +276,45 @@ class MIPApiClient:
             params={"limit": limit, "offset": offset},
         )
         return [SemanticClusterResponse.model_validate(item) for item in data]
+
+    def generate_report(self, request: GenerateReportRequest) -> MarketReportResponse:
+        """Synchronously generate and persist a Market Intelligence Report snapshot."""
+        data = self._request_json(
+            "POST",
+            "/api/v1/reports",
+            json_body=request.model_dump(mode="json", exclude_none=True),
+            allowed_statuses=(201,),
+        )
+        return MarketReportResponse.model_validate(data)
+
+    def list_reports(
+        self,
+        *,
+        topic_id: uuid.UUID | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[MarketReportSummaryResponse]:
+        """List persisted Market Intelligence Report snapshots newest first."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if topic_id is not None:
+            params["topic_id"] = str(topic_id)
+        data = self._request_json("GET", "/api/v1/reports", params=params)
+        return [MarketReportSummaryResponse.model_validate(item) for item in data]
+
+    def get_report(self, report_id: uuid.UUID) -> MarketReportResponse:
+        """Retrieve a complete persisted Market Intelligence Report snapshot."""
+        data = self._request_json("GET", f"/api/v1/reports/{report_id}")
+        return MarketReportResponse.model_validate(data)
+
+    def export_report(
+        self,
+        report_id: uuid.UUID,
+        *,
+        export_format: Literal["markdown", "json"] = "markdown",
+    ) -> str:
+        """Export a persisted report snapshot as Markdown or JSON."""
+        return self._request_text(
+            "GET",
+            f"/api/v1/reports/{report_id}/export",
+            params={"format": export_format},
+        )

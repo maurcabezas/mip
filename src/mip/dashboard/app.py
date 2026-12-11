@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import uuid
 from typing import Literal, cast
 
 import httpx
@@ -15,6 +17,7 @@ from mip.api.schemas.analytics import (
     TopicTimeSeriesResponse,
     TrendClassificationResponse,
 )
+from mip.api.schemas.reports import GenerateReportRequest, MarketReportResponse
 from mip.dashboard.api_client import DashboardApiError, DashboardAuthError, MIPApiClient
 from mip.dashboard.auth import (
     DashboardSession,
@@ -518,6 +521,158 @@ def _render_provenance_section(ts: TopicTimeSeriesResponse) -> None:
         )
 
 
+def _safe_report_filename(slug: str, report_id: uuid.UUID, ext: str) -> str:
+    clean_slug = re.sub(r"[^a-z0-9-]+", "-", slug.lower()).strip("-")[:60] or "report"
+    return f"mip-report-{clean_slug}-{str(report_id)[:8]}.{ext}"
+
+
+def _render_report_viewer(
+    client: MIPApiClient,
+    session: DashboardSession,
+    report_resp: MarketReportResponse,
+) -> None:
+    report = report_resp.report
+    st.subheader(f"Report: {report.topic_title}")
+    st.caption(
+        f"Report ID: `{report_resp.report_id}` · Window: `{report.requested_window}` · "
+        f"Generated: {report.generated_at.isoformat()} · Schema: `{report.report_schema_version}`"
+    )
+
+    if report.provenance.is_synthetic:
+        st.info("Synthetic sample data: report is based on generated demonstration observations.")
+    for warn in report.limitations.warnings:
+        if "Synthetic sample data" not in warn:
+            st.warning(warn)
+    for reason in report.limitations.insufficient_data_reasons:
+        st.warning(f"Insufficient data: {reason}")
+
+    dl_col1, dl_col2 = st.columns(2)
+    try:
+        md_content = client.export_report(report_resp.report_id, export_format="markdown")
+        json_content = client.export_report(report_resp.report_id, export_format="json")
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+    else:
+        dl_col1.download_button(
+            "Download Markdown",
+            data=md_content,
+            file_name=_safe_report_filename(report.topic_slug, report_resp.report_id, "md"),
+            mime="text/markdown",
+            key=f"dl_md_{report_resp.report_id}",
+        )
+        dl_col2.download_button(
+            "Download JSON",
+            data=json_content,
+            file_name=_safe_report_filename(report.topic_slug, report_resp.report_id, "json"),
+            mime="application/json",
+            key=f"dl_json_{report_resp.report_id}",
+        )
+
+    for sec in report.sections:
+        with st.expander(sec.title, expanded=(sec.key == "overview")):
+            st.write(sec.summary)
+            if sec.metrics:
+                st.json(sec.metrics)
+            for ins in sec.insights:
+                st.markdown(f"- **[{ins.evidence_kind}] {ins.title}:** {ins.summary}")
+
+    prov = report.provenance
+    lim = report.limitations
+    with st.expander("Provenance & Coverage Details", expanded=False):
+        st.markdown(
+            f"- **Provider / Market:** `{prov.provider_code or 'n/a'}` / "
+            f"`{prov.market_code or 'n/a'}`\n"
+            f"- **Metric / Scale / Granularity:** `{prov.metric_name or 'n/a'}` / "
+            f"`{prov.metric_scale or 'n/a'}` / `{prov.granularity or 'n/a'}`\n"
+            f"- **Coverage:** {lim.point_count}/{lim.expected_points} "
+            f"({lim.coverage_ratio:.0%}, {lim.missing_points} missing)\n"
+            f"- **Evidence Observation IDs:** {len(prov.evidence_observation_ids)} observation(s)"
+        )
+
+
+def _render_reports_section(client: MIPApiClient, session: DashboardSession) -> None:
+    st.header("Market Intelligence Reports")
+    try:
+        topics = client.list_topics(limit=500, offset=0)
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+        return
+
+    if not topics:
+        st.info(
+            "No topics found yet. Open the Operations tab to seed the sample dataset "
+            "or run ingestion and analytics."
+        )
+        return
+
+    topic_map = {t.title: t for t in topics}
+    gen_col1, gen_col2, gen_col3 = st.columns([3, 1, 1])
+    selected_title = gen_col1.selectbox(
+        "Topic",
+        options=list(topic_map.keys()),
+        key="reports_topic_select",
+    )
+    selected_topic = topic_map[selected_title]
+    window_code = gen_col2.selectbox(
+        "Window",
+        options=list(_WINDOW_OPTIONS),
+        index=4,
+        key="reports_window_select",
+    )
+    if gen_col3.button("Generate Report", key="btn_generate_report"):
+        with st.spinner("Generating report..."):
+            try:
+                created = client.generate_report(
+                    GenerateReportRequest(topic_id=selected_topic.id, window_code=window_code)
+                )
+                st.session_state["mip_active_report_id"] = str(created.report_id)
+                st.success(f"Report `{created.report_id}` generated.")
+            except DashboardApiError as exc:
+                _handle_api_error(exc, session)
+                return
+
+    st.subheader("Report History")
+    try:
+        history = client.list_reports(topic_id=selected_topic.id, limit=50, offset=0)
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+        return
+
+    if not history:
+        st.info(f"No reports generated yet for '{selected_topic.title}'.")
+        return
+
+    history_labels = {
+        (
+            f"{str(r.report_id)[:8]} · {r.window_code} · "
+            f"{r.created_at.strftime('%Y-%m-%d %H:%M UTC')}"
+        ): r.report_id
+        for r in history
+    }
+    active_id = st.session_state.get("mip_active_report_id")
+    default_idx = 0
+    for idx, rid in enumerate(history_labels.values()):
+        if str(rid) == active_id:
+            default_idx = idx
+            break
+
+    chosen_label = st.selectbox(
+        "Select a persisted report snapshot",
+        options=list(history_labels.keys()),
+        index=default_idx,
+        key=f"reports_history_select_{selected_topic.id}",
+    )
+    chosen_id = history_labels[chosen_label]
+
+    try:
+        report_resp = client.get_report(chosen_id)
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+        return
+
+    _render_report_viewer(client, session, report_resp)
+
+
 def render_dashboard(
     settings: DashboardSettings | None = None,
     *,
@@ -550,9 +705,11 @@ def render_dashboard(
         transport=transport,
     )
 
-    explorer_tab, ops_tab = st.tabs(["Topic Explorer", "Operations"])
+    explorer_tab, reports_tab, ops_tab = st.tabs(["Topic Explorer", "Reports", "Operations"])
     with explorer_tab:
         _render_topic_explorer_section(client, session)
+    with reports_tab:
+        _render_reports_section(client, session)
     with ops_tab:
         _render_readiness_section(client, session)
         _render_providers_section(client, session)
