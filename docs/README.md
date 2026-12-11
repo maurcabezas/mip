@@ -27,6 +27,7 @@ Welcome to the **MIP (Market Intelligence Platform)** architecture and engineeri
 ## Deterministic Analytics
 - [Trend Analytics & Seasonal Intelligence](analytics/trend-analytics-methodology.md)
 - [Opportunity Scoring Methodology](analytics/opportunity-scoring-methodology.md)
+- [Phase 3 Analytics & Intelligence Guide](analytics/phase-3-analytics-guide.md)
 
 ## Generative AI & LangGraph
 - [Generative AI Architecture](ai/ai-architecture.md)

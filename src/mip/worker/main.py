@@ -14,6 +14,7 @@ from pathlib import Path
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from mip.analytics.service import run_semantic_clustering, run_topic_analytics
 from mip.config.settings import Settings, get_settings
 from mip.ingestion.service import build_provider_registry, run_provider_collection
 from mip.observability.logging import configure_logging, get_logger
@@ -85,6 +86,7 @@ async def process_one_job(
     registry: ProviderRegistry,
     *,
     worker_id: str,
+    settings: Settings | None = None,
 ) -> bool:
     """Claim and execute one background_job; returns True if a job was processed."""
     async with session_factory() as session:
@@ -129,6 +131,26 @@ async def process_one_job(
                     existing_job_id=cjob_id,
                     provider_id=db_provider_id,
                 )
+                await complete_job(session, job_id=job_id)
+                await session.commit()
+        elif job_type == "run_analytics":
+            cfg = settings or get_settings()
+            raw_ids = payload.get("topic_ids") or []
+            topic_ids = [uuid.UUID(str(x)) for x in raw_ids] or None
+            async with session_factory() as session:
+                await run_topic_analytics(
+                    session,
+                    settings=cfg,
+                    topic_ids=topic_ids,
+                    market_code=payload.get("market_code"),
+                    window_code=str(payload.get("window_code", "12m")),
+                )
+                await complete_job(session, job_id=job_id)
+                await session.commit()
+        elif job_type == "run_clustering":
+            cfg = settings or get_settings()
+            async with session_factory() as session:
+                await run_semantic_clustering(session, settings=cfg)
                 await complete_job(session, job_id=job_id)
                 await session.commit()
         else:
@@ -192,7 +214,9 @@ async def run_worker(settings: Settings, stop_event: asyncio.Event | None = None
             if await ping_database(engine):
                 write_heartbeat(settings.MIP_WORKER_HEARTBEAT_PATH)
                 await reap_stale_jobs_and_collections(session_factory)
-                await process_one_job(session_factory, registry, worker_id=worker_id)
+                await process_one_job(
+                    session_factory, registry, worker_id=worker_id, settings=settings
+                )
             try:
                 await asyncio.wait_for(
                     shutdown_event.wait(),
