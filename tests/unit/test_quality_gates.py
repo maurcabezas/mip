@@ -21,8 +21,10 @@ async def test_sample_seed_provider_collects_and_normalises() -> None:
     assert provider.validate_config({}).valid is True
     raws = [r async for r in provider.collect(CollectionRequest())]
     assert len(raws) == 1
+    assert raws[0].source_metadata["dataset_version"] == "synthetic_sample_v2"
+    assert raws[0].source_metadata["is_synthetic"] is True
     norm = provider.normalise(raws[0])
-    assert len(norm) == 10
+    assert len(norm) == 153
     assert all(isinstance(n, NormalisedObservationRecord) for n in norm)
 
 

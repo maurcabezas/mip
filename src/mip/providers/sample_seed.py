@@ -35,7 +35,7 @@ class SampleSeedProvider(BaseProvider):
         metric_scale="relative_index",
         requires_auth=False,
         tier="manual_import",
-        max_lookback_days=365,
+        max_lookback_days=1825,
     )
 
     def validate_config(self, config: dict[str, Any]) -> ValidationResult:
@@ -48,13 +48,15 @@ class SampleSeedProvider(BaseProvider):
         raw_bytes = _SAMPLE_PATH.read_bytes()
         payload = dict(json.loads(raw_bytes.decode("utf-8")))
         payload_hash = hashlib.sha256(raw_bytes).hexdigest()
+        dataset_version = str(payload.get("dataset_version", "synthetic_sample_v2"))
         yield RawProviderRecord(
-            external_key="sample_seed:synthetic_sample_v1",
+            external_key=f"sample_seed:{dataset_version}",
             raw_payload=payload,
             payload_hash=payload_hash,
             source_metadata={
-                "dataset_version": payload.get("dataset_version", "synthetic_sample_v1"),
+                "dataset_version": dataset_version,
                 "license": payload.get("license", "CC0-1.0"),
+                "is_synthetic": bool(payload.get("is_synthetic", True)),
                 "file_sha256": payload_hash,
             },
             collected_at=datetime.now(UTC),

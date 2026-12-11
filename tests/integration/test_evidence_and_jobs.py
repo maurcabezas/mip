@@ -50,8 +50,101 @@ async def test_sample_seed_idempotency_and_collection_job_uniqueness(
         )
         await session.commit()
 
-    assert stats1.items_norm == 10
-    assert stats2.items_skipped == 10
+    assert stats1.items_norm == 153
+    assert stats2.items_skipped == 153
+
+
+@pytest.mark.asyncio
+async def test_sample_seed_v1_to_v2_upgrade_idempotency(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Upgrading from synthetic_sample_v1 to v2 adds history without duplicate topics."""
+    from datetime import UTC, datetime
+
+    from mip.providers.base import (
+        BaseProvider,
+        NormalisedObservationRecord,
+        ProviderCapabilities,
+        ProviderHealth,
+        RawProviderRecord,
+        ValidationResult,
+    )
+    from mip.storage.analytics_repo import ensure_topics_for_all_keywords
+
+    class _V1SampleProvider(BaseProvider):
+        code = "sample_seed"
+        name = "Bundled Sample Dataset"
+        capabilities = ProviderCapabilities(
+            supports_historical=True,
+            supports_geo=True,
+            output_kind="numerical",
+            metric_scale="relative_index",
+            requires_auth=False,
+            tier="manual_import",
+            max_lookback_days=365,
+        )
+
+        def validate_config(self, config: dict[str, object]) -> ValidationResult:
+            return ValidationResult(valid=True)
+
+        async def health_check(self) -> ProviderHealth:
+            return ProviderHealth(status="healthy")
+
+        async def collect(self, request: CollectionRequest) -> AsyncIterator[RawProviderRecord]:
+            yield RawProviderRecord(
+                external_key="sample_seed:synthetic_sample_v1",
+                raw_payload={"dataset_version": "synthetic_sample_v1"},
+                payload_hash="v1hash",
+                source_metadata={"dataset_version": "synthetic_sample_v1"},
+                collected_at=datetime.now(UTC),
+            )
+
+        def normalise(self, raw: RawProviderRecord) -> list[NormalisedRecord]:
+            v1_series = [
+                (
+                    "botanical wall art",
+                    "US",
+                    [(7, 64.0), (8, 68.0), (9, 74.0), (10, 79.0), (11, 85.0)],
+                ),
+                (
+                    "minimalist coffee mug",
+                    "GLOBAL",
+                    [(7, 52.0), (8, 55.0), (9, 58.0), (10, 61.0), (11, 70.0)],
+                ),
+            ]
+            out: list[NormalisedRecord] = []
+            for kw, cc, pts in v1_series:
+                for month, val in pts:
+                    out.append(
+                        NormalisedObservationRecord(
+                            keyword=kw,
+                            language_code="en",
+                            country_code=cc,
+                            region_code="",
+                            metric_name="search_interest_index",
+                            metric_scale="relative_index",
+                            value=val,
+                            granularity="monthly",
+                            observed_at=datetime(2026, month, 1, tzinfo=UTC),
+                            collected_at=raw.collected_at,
+                        )
+                    )
+            return out
+
+    async with session_factory() as session:
+        _, v1_stats = await run_provider_collection(
+            session, provider=_V1SampleProvider(), request=CollectionRequest()
+        )
+        _, v2_stats = await run_provider_collection(
+            session, provider=SampleSeedProvider(), request=CollectionRequest()
+        )
+        topics = await ensure_topics_for_all_keywords(session)
+        await session.commit()
+
+    assert v1_stats.items_norm == 10
+    assert v2_stats.items_skipped == 10
+    assert v2_stats.items_norm == 143
+    assert len(topics) == 8
 
     async with session_factory() as session:
         bg = await enqueue_job(session, job_type="seed_sample_data")
