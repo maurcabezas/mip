@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from mip.analytics.timeseries import TimeSeriesMetrics
+
 
 class AnalyticsJobRequest(BaseModel):
     """Request payload to enqueue an asynchronous analytics or clustering job."""
@@ -110,3 +112,52 @@ class SemanticClusterResponse(BaseModel):
     member_count: int
     members: list[ClusterMemberResponse]
     created_at: datetime
+
+
+class SeriesDescriptorResponse(BaseModel):
+    """Metadata describing a single compatible observation series."""
+
+    provider_code: str
+    market_code: str
+    metric_name: str
+    metric_scale: str
+    granularity: Literal["daily", "weekly", "monthly"]
+    is_relative_index: bool
+    is_synthetic: bool
+    point_count: int
+    history_start: datetime
+    history_end: datetime
+
+
+class MovingAverageConfigResponse(BaseModel):
+    """Explicit moving-average window and EMA configuration."""
+
+    sma_short_window: int
+    sma_long_window: int
+    ema_span: int
+    ema_init: Literal["first_observation"] = "first_observation"
+
+
+class TimeSeriesPointResponse(BaseModel):
+    """Single historical observation point with optional moving-average overlays."""
+
+    observation_id: int
+    observed_at: datetime
+    value: float
+    sma_short: float | None = None
+    sma_long: float | None = None
+    ema: float | None = None
+    is_outlier: bool = False
+
+
+class TopicTimeSeriesResponse(BaseModel):
+    """Topic historical time series with strict provider/metric/market isolation."""
+
+    topic: TopicResponse
+    requested_window: str
+    available_series: list[SeriesDescriptorResponse]
+    selected_series: SeriesDescriptorResponse | None = None
+    moving_average_config: MovingAverageConfigResponse | None = None
+    metrics: TimeSeriesMetrics | None = None
+    points: list[TimeSeriesPointResponse] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)

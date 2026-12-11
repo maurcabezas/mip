@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mip.analytics.service import get_topic_timeseries
 from mip.api.dependencies import get_db_session
 from mip.api.schemas.analytics import (
     AnalyticsJobRequest,
@@ -18,6 +19,7 @@ from mip.api.schemas.analytics import (
     SemanticClusterResponse,
     TopicDetailResponse,
     TopicResponse,
+    TopicTimeSeriesResponse,
     TrendClassificationResponse,
 )
 from mip.api.schemas.ingestion import EnqueueJobResponse
@@ -186,6 +188,37 @@ async def get_topic_detail(
             )
             for o in opps
         ],
+    )
+
+
+@router.get("/topics/{topic_id}/timeseries", response_model=TopicTimeSeriesResponse)
+async def get_topic_timeseries_endpoint(
+    topic_id: uuid.UUID,
+    window_code: Literal["30d", "90d", "6m", "12m", "24m", "5y"] = Query(default="24m"),
+    market_code: str | None = Query(default=None, min_length=2, max_length=8),
+    provider_code: str | None = Query(default=None, max_length=64),
+    metric_name: str | None = Query(default=None, max_length=64),
+    metric_scale: Literal["relative_index", "absolute_count", "growth_pct", "currency_amount"]
+    | None = Query(default=None),
+    granularity: Literal["daily", "weekly", "monthly"] | None = Query(default=None),
+    session: AsyncSession = Depends(get_db_session),
+) -> TopicTimeSeriesResponse:
+    """Retrieve historical time series for a topic with strict provider/metric/market isolation."""
+    topic = await get_topic_by_id(session, topic_id)
+    if topic is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Topic not found.")
+    return TopicTimeSeriesResponse.model_validate(
+        await get_topic_timeseries(
+            session,
+            topic=topic,
+            window_code=window_code,
+            market_code=market_code,
+            provider_code=provider_code,
+            metric_name=metric_name,
+            metric_scale=metric_scale,
+            granularity=granularity,
+        ),
+        from_attributes=True,
     )
 
 

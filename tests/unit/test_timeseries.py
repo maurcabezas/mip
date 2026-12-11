@@ -67,3 +67,26 @@ def test_timeseries_window_slicing_produces_distinct_metrics() -> None:
     assert m_90d.point_count < m_24m.point_count
     assert m_90d.median > m_24m.median
     assert m_90d.absolute_change != m_24m.absolute_change
+
+
+def test_compute_moving_average_series_monthly_windows_and_outliers() -> None:
+    from mip.analytics.timeseries import compute_moving_average_series
+
+    assert compute_moving_average_series([], granularity="monthly") == []
+
+    values = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0]
+    series = compute_moving_average_series(values, granularity="monthly")
+    assert len(series) == 12
+    assert series[0].sma_short is None
+    assert series[1].sma_short is None
+    assert series[2].sma_short == 20.0
+    assert series[10].sma_long is None
+    assert series[11].sma_long == 65.0
+    assert series[0].ema == 10.0
+    assert series[1].ema == 15.0  # alpha = 2/(3+1) = 0.5 -> 0.5*20 + 0.5*10 = 15.0
+
+    spike_series = compute_moving_average_series(
+        [10.0, 11.0, 10.0, 11.0, 10.0, 100.0], granularity="monthly"
+    )
+    assert spike_series[-1].is_outlier is True
+    assert spike_series[0].is_outlier is False

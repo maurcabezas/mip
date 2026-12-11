@@ -32,6 +32,7 @@ async def test_analytics_endpoints_require_auth() -> None:
         assert (await client.get(f"/api/v1/analytics/jobs/{tid}")).status_code == 401
         assert (await client.get("/api/v1/analytics/topics")).status_code == 401
         assert (await client.get(f"/api/v1/analytics/topics/{tid}")).status_code == 401
+        assert (await client.get(f"/api/v1/analytics/topics/{tid}/timeseries")).status_code == 401
         assert (await client.get("/api/v1/analytics/trends")).status_code == 401
         assert (await client.get("/api/v1/analytics/opportunities")).status_code == 401
         assert (await client.get("/api/v1/analytics/clusters")).status_code == 401
@@ -80,6 +81,23 @@ async def test_analytics_endpoints_validation_and_404() -> None:
             f"/api/v1/analytics/topics/{uuid.uuid4()}", headers=headers
         )
         assert missing_topic.status_code == 404
+
+        missing_ts = await client.get(
+            f"/api/v1/analytics/topics/{uuid.uuid4()}/timeseries", headers=headers
+        )
+        assert missing_ts.status_code == 404
+
+        bad_ts_win = await client.get(
+            f"/api/v1/analytics/topics/{uuid.uuid4()}/timeseries?window_code=99y",
+            headers=headers,
+        )
+        assert bad_ts_win.status_code == 422
+
+        bad_ts_scale = await client.get(
+            f"/api/v1/analytics/topics/{uuid.uuid4()}/timeseries?metric_scale=bogus",
+            headers=headers,
+        )
+        assert bad_ts_scale.status_code == 422
 
         assert (
             await client.get("/api/v1/analytics/jobs?limit=0", headers=headers)
@@ -229,3 +247,110 @@ async def test_analytics_routes_happy_path_serialization() -> None:
             assert (await client.get("/api/v1/analytics/trends")).status_code == 200
             assert (await client.get("/api/v1/analytics/opportunities")).status_code == 200
             assert (await client.get("/api/v1/analytics/clusters")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_topic_timeseries_isolates_providers_and_reports_coverage() -> None:
+    settings = Settings(_env_file=None, MIP_AUTH_MODE="none")
+    app = create_app(settings)
+    mock_session = AsyncMock()
+
+    async def override_db():  # type: ignore[no-untyped-def]
+        yield mock_session
+
+    app.dependency_overrides[get_db_session] = override_db
+
+    now = datetime(2026, 12, 11, 1, 0, tzinfo=UTC)
+    tid = uuid.uuid4()
+    topic_row = SimpleNamespace(
+        id=tid,
+        slug="botanical-wall-art",
+        title="botanical wall art",
+        description=None,
+        status="active",
+        created_at=now,
+    )
+
+    # 12 monthly observations from sample_seed (relative_index), with 1 missing month (month 6)
+    seed_rows = [
+        (
+            SimpleNamespace(
+                id=i + 1,
+                observed_at=datetime(2026, m, 1, tzinfo=UTC),
+                value=float(20 + i * 5),
+                metric_name="interest_index",
+                metric_scale="relative_index",
+                granularity="monthly",
+            ),
+            "sample_seed",
+            "US",
+            {"is_synthetic": True},
+        )
+        for i, m in enumerate([1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12])
+    ]
+    # 3 monthly observations from wikimedia_pageviews (absolute_count)
+    wiki_rows: list[tuple[SimpleNamespace, str, str, dict[str, bool]]] = [
+        (
+            SimpleNamespace(
+                id=100 + i,
+                observed_at=datetime(2026, m, 1, tzinfo=UTC),
+                value=float(1000 + i * 200),
+                metric_name="pageviews",
+                metric_scale="absolute_count",
+                granularity="monthly",
+            ),
+            "wikimedia_pageviews",
+            "US",
+            {},
+        )
+        for i, m in enumerate([10, 11, 12])
+    ]
+
+    with (
+        patch("mip.api.routes.analytics.get_topic_by_id", new=AsyncMock(return_value=topic_row)),
+        patch(
+            "mip.analytics.service.list_topic_timeseries_rows",
+            new=AsyncMock(return_value=seed_rows + wiki_rows),
+        ),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # Default selects richest series (sample_seed, 11 pts) and warns on 5y + missing month
+            res = await client.get(f"/api/v1/analytics/topics/{tid}/timeseries?window_code=5y")
+            assert res.status_code == 200
+            body = res.json()
+            assert len(body["available_series"]) == 2
+            assert body["selected_series"]["provider_code"] == "sample_seed"
+            assert body["selected_series"]["is_synthetic"] is True
+            assert body["selected_series"]["is_relative_index"] is True
+            assert len(body["points"]) == 11
+            assert body["metrics"]["missing_points"] == 1
+            assert any("shorter than the requested '5y'" in w for w in body["warnings"])
+            assert any("missing observation" in w for w in body["warnings"])
+            assert any("Multiple compatible series exist" in w for w in body["warnings"])
+
+            # Explicit provider_code & metric_scale selects wikimedia_pageviews without mixing
+            wiki_res = await client.get(
+                f"/api/v1/analytics/topics/{tid}/timeseries"
+                "?provider_code=wikimedia_pageviews&metric_scale=absolute_count"
+            )
+            assert wiki_res.status_code == 200
+            wiki_body = wiki_res.json()
+            assert wiki_body["selected_series"]["provider_code"] == "wikimedia_pageviews"
+            assert wiki_body["selected_series"]["is_synthetic"] is False
+            assert wiki_body["selected_series"]["is_relative_index"] is False
+            assert len(wiki_body["points"]) == 3
+            assert wiki_body["points"][0]["value"] == 1000.0
+
+
+def test_analytics_service_imports_cleanly_before_api_app() -> None:
+    """Regression test: importing mip.analytics.service before mip.api.app must not cycle."""
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-c", "import mip.analytics.service; import mip.api.app"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
