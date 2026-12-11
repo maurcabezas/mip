@@ -21,8 +21,16 @@ from mip.genai.providers import (
     OpenAIProvider,
     build_llm_provider,
 )
+from mip.genai.workflow import (
+    AIIntelligencePayload,
+    WorkflowAttemptRecord,
+    WorkflowInput,
+    WorkflowResult,
+    run_intelligence_workflow,
+)
 
 __all__ = [
+    "AIIntelligencePayload",
     "BaseLLMProvider",
     "ClaimVerificationResult",
     "EvidenceItem",
@@ -37,7 +45,11 @@ __all__ = [
     "NullLLMProvider",
     "OllamaProvider",
     "OpenAIProvider",
+    "WorkflowAttemptRecord",
+    "WorkflowInput",
+    "WorkflowResult",
     "build_evidence_package",
     "build_llm_provider",
+    "run_intelligence_workflow",
     "verify_claims_grounding",
 ]
