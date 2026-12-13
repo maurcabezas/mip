@@ -130,3 +130,40 @@ def test_grounding_verifier_accepts_valid_and_rejects_ungrounded_claims() -> Non
     assert res_bad.overall_status == "rejected"
     assert res_bad.results[0].status == "needs_review"
     assert all(r.status == "rejected" for r in res_bad.results[1:])
+
+
+def test_grounding_verifier_rejects_wrong_metric_topic_and_flags_bad_date() -> None:
+    _, report = _sample_report(title="botanical wall art")
+    pkg = build_evidence_package(report)  # type: ignore[arg-type]
+
+    wrong_metric = IntelligenceClaim(
+        claim_text="Score is 68.5.",
+        claim_type="opportunity",
+        evidence_ids=["sec:opportunity:metric:total_score"],
+        section_key="opportunity",
+        metric_name="growth_rate_pct",
+        claimed_value=68.5,
+    )
+    wrong_topic = IntelligenceClaim(
+        claim_text="Score is 68.5.",
+        claim_type="opportunity",
+        evidence_ids=["sec:opportunity:metric:total_score"],
+        section_key="opportunity",
+        topic_title="unrelated topic",
+        claimed_value=68.5,
+    )
+    bad_date = IntelligenceClaim(
+        claim_text="Score is 68.5.",
+        claim_type="opportunity",
+        evidence_ids=["sec:opportunity:metric:total_score"],
+        section_key="opportunity",
+        claimed_value=68.5,
+        date_context="2020-01-01T00:00:00Z",
+    )
+
+    res_metric = verify_claims_grounding([wrong_metric], pkg)
+    assert res_metric.overall_status == "rejected"
+    res_topic = verify_claims_grounding([wrong_topic], pkg)
+    assert res_topic.overall_status == "rejected"
+    res_date = verify_claims_grounding([bad_date], pkg)
+    assert res_date.overall_status == "needs_review"

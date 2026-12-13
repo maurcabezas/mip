@@ -685,8 +685,14 @@ def _render_intelligence_viewer(
     client: MIPApiClient,
     session: DashboardSession,
     rec: AIIntelligenceResponse,
+    *,
+    is_synthetic: bool = False,
 ) -> None:
     st.subheader(f"AI Intelligence `{str(rec.id)[:8]}`")
+    if is_synthetic:
+        st.info(
+            "Synthetic sample data: this AI intelligence is based on a synthetic Market Report."
+        )
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Execution", rec.status)
     m2.metric("Grounding", rec.grounding_status)
@@ -845,7 +851,13 @@ def _render_intelligence_section(client: MIPApiClient, session: DashboardSession
         _handle_api_error(exc, session)
         return
 
-    _render_intelligence_viewer(client, session, detail)
+    source_synthetic_map = {r.report_id: r.is_synthetic for r in reports} if reports else {}
+    _render_intelligence_viewer(
+        client,
+        session,
+        detail,
+        is_synthetic=source_synthetic_map.get(detail.source_report_id, False),
+    )
 
 
 def render_dashboard(
