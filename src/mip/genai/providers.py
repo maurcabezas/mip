@@ -178,7 +178,6 @@ class GeminiProvider(BaseLLMProvider):
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "responseSchema": response_model.model_json_schema(),
             },
         }
         headers = {"x-goog-api-key": self._api_key.get_secret_value()}
