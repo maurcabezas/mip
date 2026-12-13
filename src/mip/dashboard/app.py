@@ -18,6 +18,7 @@ from mip.api.schemas.analytics import (
     TrendClassificationResponse,
 )
 from mip.api.schemas.intelligence import AIIntelligenceResponse, GenerateIntelligenceRequest
+from mip.api.schemas.niches import DiscoverNichesRequest, NicheCandidateResponse
 from mip.api.schemas.reports import GenerateReportRequest, MarketReportResponse
 from mip.dashboard.api_client import DashboardApiError, DashboardAuthError, MIPApiClient
 from mip.dashboard.auth import (
@@ -860,6 +861,165 @@ def _render_intelligence_section(client: MIPApiClient, session: DashboardSession
     )
 
 
+def _render_niche_detail(cand: NicheCandidateResponse) -> None:
+    st.subheader(f"Niche: {cand.title}")
+    if cand.data_origin == "synthetic_only":
+        st.info("Synthetic sample data: this niche is derived exclusively from synthetic data.")
+    elif cand.data_origin == "mixed":
+        st.warning("Mixed provenance: this niche combines synthetic and real-source observations.")
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric(
+        "Niche Score",
+        f"{cand.niche_score:.1f}/100" if cand.niche_score is not None else "Insufficient",
+    )
+    m2.metric("Confidence", cand.confidence)
+    m3.metric("Breadth", f"{cand.breadth_count} topic(s)")
+    m4.metric("Coverage", f"{cand.coverage_ratio:.0%}")
+
+    st.caption(
+        f"Series: `{cand.provider_code}` / `{cand.market_code}` / `{cand.metric_name}` "
+        f"(`{cand.metric_scale}`, `{cand.granularity}`) · "
+        f"Origin: `{cand.data_origin}` · Evidence IDs: {len(cand.evidence_observation_ids)}"
+    )
+    if cand.insufficient_data_reason:
+        st.warning(f"Insufficient data: {cand.insufficient_data_reason}")
+    if cand.missing_dimensions:
+        st.warning(f"Missing dimensions: {', '.join(cand.missing_dimensions)}")
+    if cand.overlapping_niche_slugs:
+        st.info(f"Overlapping niches: {', '.join(cand.overlapping_niche_slugs)}")
+
+    st.markdown("**Constituent Topics:**")
+    for m in cand.members:
+        col_t, col_btn = st.columns([4, 1])
+        col_t.write(f"- **{m.topic_title}** (`{m.role}`, weight={m.weight:.2f})")
+        col_btn.button(
+            "Explore",
+            key=f"btn_niche_explore_{cand.id}_{m.topic_id}",
+            on_click=_select_explorer_topic,
+            args=(m.topic_title,),
+        )
+
+
+def _render_niche_discovery_section(client: MIPApiClient, session: DashboardSession) -> None:
+    st.header("Niche Discovery")
+    c_mkt, c_win, c_btn, c_ref = st.columns([2, 1, 1, 1])
+    market_input = c_mkt.text_input("Market (optional, e.g. US)", value="", key="niche_mkt").strip()
+    window_code = c_win.selectbox("Window", options=list(_WINDOW_OPTIONS), index=4, key="niche_win")
+    if c_btn.button("Discover Niches", key="btn_discover_niches"):
+        try:
+            res = client.discover_niches(
+                DiscoverNichesRequest(
+                    market_code=market_input.upper() if market_input else None,
+                    window_code=window_code,
+                )
+            )
+            st.session_state["mip_active_niche_run_id"] = str(res.run_id)
+            st.session_state["niche_offset"] = 0
+            st.success(f"Enqueued discovery run `{res.run_id}` (job `{res.background_job_id}`).")
+        except DashboardApiError as exc:
+            _handle_api_error(exc, session)
+
+    if c_ref.button("Refresh", key="btn_refresh_niches"):
+        st.rerun()
+
+    try:
+        runs = client.list_niche_runs(limit=20, offset=0)
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+        return
+
+    if not runs:
+        st.info("No Niche Discovery runs yet. Click Discover Niches to start one.")
+        return
+
+    run_labels = {
+        (
+            f"{str(r.id)[:8]} · {r.market_code or 'ALL'} · {r.window_code} · "
+            f"{r.status} · candidates={r.candidate_count}"
+        ): r
+        for r in runs
+    }
+    active_run_id = st.session_state.get("mip_active_niche_run_id")
+    default_idx = 0
+    for idx, r in enumerate(run_labels.values()):
+        if str(r.id) == active_run_id:
+            default_idx = idx
+            break
+
+    chosen_run_label = st.selectbox(
+        "Discovery Run",
+        options=list(run_labels.keys()),
+        index=default_idx,
+        key="niche_run_select",
+    )
+    selected_run = run_labels[chosen_run_label]
+    st.session_state["mip_active_niche_run_id"] = str(selected_run.id)
+
+    if selected_run.status in ("pending", "running"):
+        st.info(f"Discovery run `{selected_run.id}` is `{selected_run.status}`. Click Refresh.")
+        return
+    if selected_run.status == "failed":
+        st.error(selected_run.error_message or "Discovery run failed.")
+        return
+
+    f1, f2, f3 = st.columns(3)
+    cls_filter = f1.selectbox(
+        "Classification",
+        options=["All", "Emerging", "Rising", "Seasonal", "Evergreen", "Declining", "Unclassified"],
+        key="niche_cls_filter",
+    )
+    origin_filter = f2.selectbox(
+        "Data Origin",
+        options=["All", "synthetic_only", "real_only", "mixed"],
+        key="niche_origin_filter",
+    )
+    min_score = f3.number_input(
+        "Min Score", min_value=0.0, max_value=100.0, value=0.0, step=5.0, key="niche_min_score"
+    )
+
+    offset = int(st.session_state.get("niche_offset", 0))
+    try:
+        candidates = client.list_niches(
+            run_id=selected_run.id,
+            classification=None if cls_filter == "All" else cls_filter,
+            data_origin=None if origin_filter == "All" else origin_filter,
+            min_score=min_score if min_score > 0.0 else None,
+            limit=50,
+            offset=offset,
+        )
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+        return
+
+    if not candidates:
+        st.info("No niche candidates matched the selected run and filters.")
+        return
+
+    rows = [
+        {
+            "Title": c.title,
+            "Classification": c.dominant_classification,
+            "Score": f"{c.niche_score:.1f}" if c.niche_score is not None else "Insufficient",
+            "Confidence": c.confidence,
+            "Topics": c.breadth_count,
+            "Coverage": f"{c.coverage_ratio:.0%}",
+            "Origin": c.data_origin,
+            "Missing": ", ".join(c.missing_dimensions) or "none",
+        }
+        for c in candidates
+    ]
+    st.dataframe(rows, width="stretch", hide_index=True)
+
+    cand_map = {f"{c.title} ({c.provider_code}/{c.market_code})": c for c in candidates}
+    chosen_cand_label = st.selectbox(
+        "Inspect Niche Candidate",
+        options=list(cand_map.keys()),
+        key=f"niche_cand_select_{selected_run.id}",
+    )
+    _render_niche_detail(cand_map[chosen_cand_label])
+
+
 def render_dashboard(
     settings: DashboardSettings | None = None,
     *,
@@ -892,9 +1052,11 @@ def render_dashboard(
         transport=transport,
     )
 
-    explorer_tab, reports_tab, intel_tab, ops_tab = st.tabs(
-        ["Topic Explorer", "Reports", "AI Intelligence", "Operations"]
+    niche_tab, explorer_tab, reports_tab, intel_tab, ops_tab = st.tabs(
+        ["Niche Discovery", "Topic Explorer", "Reports", "AI Intelligence", "Operations"]
     )
+    with niche_tab:
+        _render_niche_discovery_section(client, session)
     with explorer_tab:
         _render_topic_explorer_section(client, session)
     with reports_tab:

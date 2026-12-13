@@ -38,6 +38,8 @@ class _MockBackend:
         self.clusters: list[dict[str, Any]] = []
         self.reports: dict[str, dict[str, Any]] = {}
         self.intelligence: dict[str, dict[str, Any]] = {}
+        self.niche_runs: dict[str, dict[str, Any]] = {}
+        self.niche_candidates: dict[str, dict[str, Any]] = {}
         self.ai_disabled: bool = False
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.jobs: list[dict[str, Any]] = [
@@ -131,6 +133,81 @@ class _MockBackend:
                     "items_quarantined": 0,
                 },
             )
+
+        if path == "/api/v1/niches/discover" and request.method == "POST":
+            rid = str(uuid.uuid4())
+            jid = str(uuid.uuid4())
+            now_iso = datetime(2026, 12, 13, 21, 45, tzinfo=UTC).isoformat()
+            self.niche_runs[rid] = {
+                "id": rid,
+                "background_job_id": jid,
+                "market_code": "US",
+                "window_code": "24m",
+                "status": "succeeded",
+                "candidate_count": 1,
+                "discovery_version": "v1.0",
+                "scoring_version": "v1.0",
+                "config_json": {},
+                "error_message": None,
+                "created_at": now_iso,
+                "completed_at": now_iso,
+            }
+            nid = str(uuid.uuid4())
+            self.niche_candidates[nid] = {
+                "id": nid,
+                "run_id": rid,
+                "slug": "botanical-us-sample_seed",
+                "title": "botanical",
+                "source_cluster_id": None,
+                "market_code": "US",
+                "provider_code": "sample_seed",
+                "metric_name": "interest_index",
+                "metric_scale": "relative_index",
+                "granularity": "monthly",
+                "dominant_classification": "Emerging",
+                "niche_score": 78.5,
+                "confidence": "HIGH",
+                "breadth_count": 2,
+                "coverage_ratio": 0.95,
+                "contains_synthetic_data": True,
+                "contains_real_data": False,
+                "data_origin": "synthetic_only",
+                "missing_dimensions": ["competition"],
+                "overlapping_niche_slugs": [],
+                "evidence_observation_ids": [1, 2],
+                "insufficient_data_reason": None,
+                "members": [
+                    {
+                        "topic_id": str(uuid.uuid4()),
+                        "topic_slug": "botanical-wall-art",
+                        "topic_title": "botanical wall art",
+                        "role": "core",
+                        "weight": 0.9,
+                    }
+                ],
+                "created_at": now_iso,
+            }
+            return httpx.Response(
+                202, json={"run_id": rid, "background_job_id": jid, "status": "pending"}
+            )
+
+        if path == "/api/v1/niches/runs" and request.method == "GET":
+            return httpx.Response(200, json=list(self.niche_runs.values()))
+
+        if path.startswith("/api/v1/niches/runs/") and request.method == "GET":
+            rid = path.split("/")[-1]
+            if rid in self.niche_runs:
+                return httpx.Response(200, json=self.niche_runs[rid])
+            return httpx.Response(404, json={"detail": "Not found."})
+
+        if path == "/api/v1/niches" and request.method == "GET":
+            return httpx.Response(200, json=list(self.niche_candidates.values()))
+
+        if path.startswith("/api/v1/niches/") and request.method == "GET":
+            nid = path.split("/")[-1]
+            if nid in self.niche_candidates:
+                return httpx.Response(200, json=self.niche_candidates[nid])
+            return httpx.Response(404, json={"detail": "Not found."})
 
         if path == "/api/v1/intelligence" and request.method == "GET":
             return httpx.Response(200, json=list(self.intelligence.values()))
@@ -895,3 +972,23 @@ def test_api_client_intelligence_and_apptest_tab() -> None:
     assert not at.exception
     assert any("AI Intelligence" in h.value for h in at.header)
     assert any("Grounded summary." in m.value for m in at.markdown)
+
+
+def test_api_client_niches_and_apptest_tab() -> None:
+    from mip.api.schemas.niches import DiscoverNichesRequest
+
+    backend = _MockBackend()
+    client = MIPApiClient("http://api:8000", transport=httpx.MockTransport(backend))
+    enq = client.discover_niches(DiscoverNichesRequest(market_code="US", window_code="24m"))
+    assert enq.status == "pending"
+    assert len(client.list_niche_runs()) == 1
+    assert client.get_niche_run(enq.run_id).status == "succeeded"
+    cands = client.list_niches(run_id=enq.run_id)
+    assert len(cands) == 1 and cands[0].data_origin == "synthetic_only"
+    assert client.get_niche_detail(cands[0].id).title == "botanical"
+
+    settings = DashboardSettings(_env_file=None, MIP_AUTH_MODE="none")
+    at = _build_app_test(settings, httpx.MockTransport(backend)).run()
+    assert not at.exception
+    assert any("Niche Discovery" in h.value for h in at.header)
+    assert any("Niche: botanical" in s.value for s in at.subheader)

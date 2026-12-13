@@ -30,6 +30,12 @@ from mip.api.schemas.intelligence import (
     GenerateIntelligenceRequest,
     GenerateIntelligenceResponse,
 )
+from mip.api.schemas.niches import (
+    DiscoverNichesRequest,
+    DiscoverNichesResponse,
+    NicheCandidateResponse,
+    NicheDiscoveryRunResponse,
+)
 from mip.api.schemas.reports import (
     GenerateReportRequest,
     MarketReportResponse,
@@ -370,3 +376,66 @@ class MIPApiClient:
         """Reject an eligible AI intelligence report."""
         data = self._request_json("POST", f"/api/v1/intelligence/{intelligence_id}/reject")
         return AIIntelligenceResponse.model_validate(data)
+
+    def discover_niches(self, request: DiscoverNichesRequest) -> DiscoverNichesResponse:
+        """Enqueue a Niche Discovery run (HTTP 202)."""
+        data = self._request_json(
+            "POST",
+            "/api/v1/niches/discover",
+            json_body=request.model_dump(mode="json", exclude_none=True),
+            allowed_statuses=(202,),
+        )
+        return DiscoverNichesResponse.model_validate(data)
+
+    def list_niche_runs(
+        self, *, limit: int = 20, offset: int = 0
+    ) -> list[NicheDiscoveryRunResponse]:
+        """List Niche Discovery runs newest first."""
+        data = self._request_json(
+            "GET",
+            "/api/v1/niches/runs",
+            params={"limit": limit, "offset": offset},
+        )
+        return [NicheDiscoveryRunResponse.model_validate(item) for item in data]
+
+    def get_niche_run(self, run_id: uuid.UUID) -> NicheDiscoveryRunResponse:
+        """Retrieve a single Niche Discovery run."""
+        data = self._request_json("GET", f"/api/v1/niches/runs/{run_id}")
+        return NicheDiscoveryRunResponse.model_validate(data)
+
+    def list_niches(
+        self,
+        *,
+        run_id: uuid.UUID | None = None,
+        market_code: str | None = None,
+        window_code: str | None = None,
+        classification: str | None = None,
+        min_score: float | None = None,
+        confidence: str | None = None,
+        data_origin: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[NicheCandidateResponse]:
+        """List persisted niche candidates with filtering and pagination."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if run_id is not None:
+            params["run_id"] = str(run_id)
+        if market_code is not None:
+            params["market_code"] = market_code
+        if window_code is not None:
+            params["window_code"] = window_code
+        if classification is not None:
+            params["classification"] = classification
+        if min_score is not None:
+            params["min_score"] = min_score
+        if confidence is not None:
+            params["confidence"] = confidence
+        if data_origin is not None:
+            params["data_origin"] = data_origin
+        data = self._request_json("GET", "/api/v1/niches", params=params)
+        return [NicheCandidateResponse.model_validate(item) for item in data]
+
+    def get_niche_detail(self, niche_id: uuid.UUID) -> NicheCandidateResponse:
+        """Retrieve a single niche candidate with constituent topics and provenance."""
+        data = self._request_json("GET", f"/api/v1/niches/{niche_id}")
+        return NicheCandidateResponse.model_validate(data)
