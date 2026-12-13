@@ -14,6 +14,11 @@ from mip.storage.models.catalog import GeographicMarket, Keyword
 from mip.storage.models.evidence import ContentEvidence
 from mip.storage.models.intelligence import AIIntelligenceReportRecord
 from mip.storage.models.jobs import BackgroundJob, JobStatus
+from mip.storage.models.niches import (
+    NicheCandidateRecord,
+    NicheCandidateTopicRecord,
+    NicheDiscoveryRunRecord,
+)
 from mip.storage.models.observations import (
     DataQualityRecord,
     NormalizedObservation,
@@ -35,6 +40,9 @@ __all__ = [
     "JobStatus",
     "Keyword",
     "MarketReportRecord",
+    "NicheCandidateRecord",
+    "NicheCandidateTopicRecord",
+    "NicheDiscoveryRunRecord",
     "NormalizedObservation",
     "OpportunityScore",
     "Provider",
