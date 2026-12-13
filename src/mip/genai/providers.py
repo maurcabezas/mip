@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from abc import ABC, abstractmethod
 from typing import Any, TypeVar
@@ -12,6 +13,18 @@ from pydantic import BaseModel, Field, SecretStr, ValidationError
 from mip.config.settings import Settings
 
 T = TypeVar("T", bound=BaseModel)
+
+
+def _strip_json_fences(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        return "\n".join(lines).strip()
+    return text
 
 
 class LLMProviderError(RuntimeError):
@@ -173,8 +186,19 @@ class GeminiProvider(BaseLLMProvider):
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{self._model_name}:generateContent"
         )
+        schema_hint = json.dumps(response_model.model_json_schema())
         payload = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "systemInstruction": {
+                "parts": [
+                    {
+                        "text": (
+                            f"{system_prompt}\n\n"
+                            "Respond with a single JSON object matching this schema:\n"
+                            f"{schema_hint}"
+                        )
+                    }
+                ]
+            },
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
@@ -196,7 +220,7 @@ class GeminiProvider(BaseLLMProvider):
 
         try:
             data = resp.json()
-            raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+            raw_text = _strip_json_fences(data["candidates"][0]["content"]["parts"][0]["text"])
             parsed = response_model.model_validate_json(raw_text)
         except (ValueError, KeyError, IndexError, TypeError, ValidationError) as exc:
             raise LLMProviderError("Gemini returned invalid structured output.") from exc
