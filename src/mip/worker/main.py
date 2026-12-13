@@ -16,11 +16,18 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from mip.analytics.service import run_semantic_clustering, run_topic_analytics
 from mip.config.settings import Settings, get_settings
+from mip.genai.providers import build_llm_provider
+from mip.genai.workflow import WorkflowInput, run_intelligence_workflow
 from mip.ingestion.service import build_provider_registry, run_provider_collection
 from mip.observability.logging import configure_logging, get_logger
 from mip.providers.base import CollectionRequest
 from mip.providers.registry import ProviderRegistry
+from mip.reports.models import MarketReport
 from mip.storage.base import utc_now
+from mip.storage.intelligence_repo import (
+    get_ai_intelligence_report_by_id,
+    update_ai_intelligence_execution,
+)
 from mip.storage.jobs_repo import (
     claim_next_job,
     complete_job,
@@ -34,6 +41,7 @@ from mip.storage.providers_repo import (
     fail_orphaned_collection_jobs,
     finish_collection_job,
 )
+from mip.storage.reports_repo import get_market_report_by_id
 from mip.storage.session import create_engine, create_session_factory
 
 logger = get_logger(__name__)
@@ -152,6 +160,70 @@ async def process_one_job(
             cfg = settings or get_settings()
             async with session_factory() as session:
                 await run_semantic_clustering(session, settings=cfg)
+                await complete_job(session, job_id=job_id)
+                await session.commit()
+        elif job_type == "run_ai_intelligence":
+            intel_id = uuid.UUID(str(payload["intelligence_id"]))
+            async with session_factory() as session:
+                intel_rec = await get_ai_intelligence_report_by_id(session, intel_id)
+                if intel_rec is None:
+                    raise ValueError(f"AIIntelligenceReportRecord not found: {intel_id}")
+                if intel_rec.status in ("succeeded", "needs_review"):
+                    await complete_job(session, job_id=job_id)
+                    await session.commit()
+                    return True
+                report_rec = await get_market_report_by_id(session, intel_rec.source_report_id)
+                if report_rec is None:
+                    raise ValueError(
+                        f"Source MarketReportRecord not found: {intel_rec.source_report_id}"
+                    )
+                market_report = MarketReport.model_validate(report_rec.report_json)
+                prompt_version = intel_rec.prompt_version
+                await update_ai_intelligence_execution(
+                    session, intelligence_id=intel_id, status="running"
+                )
+                await session.commit()
+
+            # Execute LLM workflow outside any open database transaction.
+            llm_provider = build_llm_provider(settings or get_settings())
+            wf_res = await run_intelligence_workflow(
+                WorkflowInput(
+                    report=market_report,
+                    source_report_id=report_rec.id,
+                    prompt_version=prompt_version,
+                ),
+                provider=llm_provider,
+            )
+            g_status = (
+                "not_run"
+                if wf_res.verification is None
+                else ("passed" if wf_res.verification.passed else "failed")
+            )
+            g_passed = bool(wf_res.verification and wf_res.verification.passed)
+            g_issues = wf_res.verification.summary_reasons if wf_res.verification else []
+            v_hist = [a.model_dump(mode="json") for a in wf_res.attempts]
+            intel_json = wf_res.output.model_dump(mode="json") if wf_res.output else None
+            tok_json = (
+                {"input_tokens": wf_res.input_tokens, "output_tokens": wf_res.output_tokens}
+                if (wf_res.input_tokens is not None or wf_res.output_tokens is not None)
+                else None
+            )
+
+            async with session_factory() as session:
+                await update_ai_intelligence_execution(
+                    session,
+                    intelligence_id=intel_id,
+                    status=wf_res.status,
+                    model_name=wf_res.model_name,
+                    grounding_status=g_status,
+                    grounding_passed=g_passed,
+                    grounding_issues_json=g_issues,
+                    verification_history_json=v_hist,
+                    intelligence_json=intel_json,
+                    token_usage_json=tok_json,
+                    latency_ms=wf_res.latency_ms,
+                    error_message=wf_res.error_message,
+                )
                 await complete_job(session, job_id=job_id)
                 await session.commit()
         else:
