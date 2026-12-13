@@ -26,7 +26,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - run: uv sync --frozen --extra dev --extra dashboard --extra genai
+      - run: uv sync --frozen --extra dev --extra genai --extra dashboard --extra genai
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src tests
@@ -47,7 +47,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - run: uv sync --frozen --extra dev --extra dashboard --extra genai
+      - run: uv sync --frozen --extra dev --extra genai --extra dashboard --extra genai
       - run: uv run pytest tests/unit --cov=mip --cov-report=term-missing --cov-fail-under=80
 
   integration-tests:
@@ -82,7 +82,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - run: uv sync --frozen --extra dev
+      - run: uv sync --frozen --extra dev --extra genai
       - name: Run PostgreSQL and pgvector integration tests
         env:
           TEST_DATABASE_ADMIN_URL: postgresql://mip:mip-ci-password@127.0.0.1:5432/postgres
@@ -104,7 +104,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - run: uv sync --frozen --extra dev --extra dashboard --extra genai
+      - run: uv sync --frozen --extra dev --extra genai --extra dashboard --extra genai
       - run: uv run pip-audit
       - run: docker compose config -q
       - run: docker build -t mip:ci-check .

@@ -12,6 +12,7 @@ from mip.storage.models.analytics import (
 from mip.storage.models.audit import AuditEvent
 from mip.storage.models.catalog import GeographicMarket, Keyword
 from mip.storage.models.evidence import ContentEvidence
+from mip.storage.models.intelligence import AIIntelligenceReportRecord
 from mip.storage.models.jobs import BackgroundJob, JobStatus
 from mip.storage.models.observations import (
     DataQualityRecord,
@@ -22,6 +23,7 @@ from mip.storage.models.providers import CollectionJob, Provider, ProviderConfig
 from mip.storage.models.reports import MarketReportRecord
 
 __all__ = [
+    "AIIntelligenceReportRecord",
     "AuditEvent",
     "BackgroundJob",
     "ClusterMembership",
