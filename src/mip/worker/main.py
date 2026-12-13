@@ -19,6 +19,8 @@ from mip.config.settings import Settings, get_settings
 from mip.genai.providers import build_llm_provider
 from mip.genai.workflow import WorkflowInput, run_intelligence_workflow
 from mip.ingestion.service import build_provider_registry, run_provider_collection
+from mip.niches.discovery import NicheScoringConfig, discover_niches
+from mip.niches.service import load_discovery_inputs
 from mip.observability.logging import configure_logging, get_logger
 from mip.providers.base import CollectionRequest
 from mip.providers.registry import ProviderRegistry
@@ -35,6 +37,11 @@ from mip.storage.jobs_repo import (
     reap_expired_leases,
 )
 from mip.storage.models.jobs import BackgroundJob, JobStatus
+from mip.storage.niches_repo import (
+    get_discovery_run,
+    mark_discovery_run_failed,
+    save_discovery_results,
+)
 from mip.storage.providers_repo import (
     create_collection_job,
     ensure_provider_registered,
@@ -226,6 +233,36 @@ async def process_one_job(
                 )
                 await complete_job(session, job_id=job_id)
                 await session.commit()
+        elif job_type == "discover_niches":
+            run_id = uuid.UUID(str(payload["run_id"]))
+            async with session_factory() as session:
+                run_rec = await get_discovery_run(session, run_id)
+                if run_rec is None:
+                    raise ValueError(f"NicheDiscoveryRunRecord not found: {run_id}")
+                if run_rec.status == "succeeded":
+                    await complete_job(session, job_id=job_id)
+                    await session.commit()
+                    return True
+                run_rec.status = "running"
+                market_code = run_rec.market_code
+                window_code = run_rec.window_code
+                niche_cfg = NicheScoringConfig.model_validate(run_rec.config_json or {})
+                signals, clusters, evidence_by_topic = await load_discovery_inputs(
+                    session, market_code=market_code, window_code=window_code
+                )
+                await session.commit()
+
+            discovery_res = discover_niches(signals, clusters, config=niche_cfg)
+
+            async with session_factory() as session:
+                await save_discovery_results(
+                    session,
+                    run_id=run_id,
+                    result=discovery_res,
+                    evidence_by_topic=evidence_by_topic,
+                )
+                await complete_job(session, job_id=job_id)
+                await session.commit()
         else:
             raise ValueError(f"Unsupported background job_type: {job_type}")
     except Exception as exc:  # noqa: BLE001
@@ -243,6 +280,12 @@ async def process_one_job(
                     error_summary=error_msg,
                 )
             await fail_or_retry_job(session, job_id=job_id, error_message=error_msg)
+            if job_type == "discover_niches" and "run_id" in payload:
+                await mark_discovery_run_failed(
+                    session,
+                    run_id=uuid.UUID(str(payload["run_id"])),
+                    error_message=error_msg,
+                )
             await session.commit()
     return True
 

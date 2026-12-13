@@ -18,6 +18,7 @@ from mip.api.routes import (
     health,
     ingestion,
     intelligence,
+    niches,
     observations,
     providers,
     reports,
@@ -105,4 +106,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(analytics.router)
     app.include_router(reports.router)
     app.include_router(intelligence.router)
+    app.include_router(niches.router)
     return app
