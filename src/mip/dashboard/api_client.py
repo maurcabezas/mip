@@ -25,6 +25,11 @@ from mip.api.schemas.ingestion import (
     IngestionRunResponse,
     ProviderSummaryResponse,
 )
+from mip.api.schemas.intelligence import (
+    AIIntelligenceResponse,
+    GenerateIntelligenceRequest,
+    GenerateIntelligenceResponse,
+)
 from mip.api.schemas.reports import (
     GenerateReportRequest,
     MarketReportResponse,
@@ -318,3 +323,50 @@ class MIPApiClient:
             f"/api/v1/reports/{report_id}/export",
             params={"format": export_format},
         )
+
+    def request_intelligence(
+        self, request: GenerateIntelligenceRequest
+    ) -> GenerateIntelligenceResponse:
+        """Enqueue an asynchronous AI intelligence generation job (HTTP 202)."""
+        data = self._request_json(
+            "POST",
+            "/api/v1/intelligence",
+            json_body=request.model_dump(mode="json"),
+            allowed_statuses=(202,),
+        )
+        return GenerateIntelligenceResponse.model_validate(data)
+
+    def list_intelligence(
+        self,
+        *,
+        source_report_id: uuid.UUID | None = None,
+        status: str | None = None,
+        approval_status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[AIIntelligenceResponse]:
+        """List persisted AI intelligence reports newest first."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if source_report_id is not None:
+            params["source_report_id"] = str(source_report_id)
+        if status is not None:
+            params["status"] = status
+        if approval_status is not None:
+            params["approval_status"] = approval_status
+        data = self._request_json("GET", "/api/v1/intelligence", params=params)
+        return [AIIntelligenceResponse.model_validate(item) for item in data]
+
+    def get_intelligence(self, intelligence_id: uuid.UUID) -> AIIntelligenceResponse:
+        """Retrieve a single AI intelligence report."""
+        data = self._request_json("GET", f"/api/v1/intelligence/{intelligence_id}")
+        return AIIntelligenceResponse.model_validate(data)
+
+    def approve_intelligence(self, intelligence_id: uuid.UUID) -> AIIntelligenceResponse:
+        """Approve an eligible AI intelligence report."""
+        data = self._request_json("POST", f"/api/v1/intelligence/{intelligence_id}/approve")
+        return AIIntelligenceResponse.model_validate(data)
+
+    def reject_intelligence(self, intelligence_id: uuid.UUID) -> AIIntelligenceResponse:
+        """Reject an eligible AI intelligence report."""
+        data = self._request_json("POST", f"/api/v1/intelligence/{intelligence_id}/reject")
+        return AIIntelligenceResponse.model_validate(data)

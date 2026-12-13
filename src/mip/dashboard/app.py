@@ -17,6 +17,7 @@ from mip.api.schemas.analytics import (
     TopicTimeSeriesResponse,
     TrendClassificationResponse,
 )
+from mip.api.schemas.intelligence import AIIntelligenceResponse, GenerateIntelligenceRequest
 from mip.api.schemas.reports import GenerateReportRequest, MarketReportResponse
 from mip.dashboard.api_client import DashboardApiError, DashboardAuthError, MIPApiClient
 from mip.dashboard.auth import (
@@ -680,6 +681,173 @@ def _render_reports_section(client: MIPApiClient, session: DashboardSession) -> 
     _render_report_viewer(client, session, report_resp)
 
 
+def _render_intelligence_viewer(
+    client: MIPApiClient,
+    session: DashboardSession,
+    rec: AIIntelligenceResponse,
+) -> None:
+    st.subheader(f"AI Intelligence `{str(rec.id)[:8]}`")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Execution", rec.status)
+    m2.metric("Grounding", rec.grounding_status)
+    m3.metric("Approval", rec.approval_status)
+    m4.metric("Provider", f"{rec.provider} ({rec.model_name or 'n/a'})")
+
+    meta_parts = [f"Source Report: `{rec.source_report_id}`", f"Prompt: `{rec.prompt_version}`"]
+    if rec.latency_ms is not None:
+        meta_parts.append(f"Latency: {rec.latency_ms:.0f} ms")
+    if rec.token_usage:
+        meta_parts.append(f"Tokens: {rec.token_usage}")
+    st.caption(" · ".join(meta_parts))
+
+    if rec.status == "needs_review":
+        st.warning("This AI interpretation requires human review (grounding did not pass).")
+    elif rec.status in ("provider_disabled", "provider_unavailable", "failed"):
+        st.error(rec.error_message or f"Execution ended with status '{rec.status}'.")
+
+    if rec.intelligence:
+        intel = rec.intelligence
+        if intel.get("executive_summary"):
+            st.markdown(f"**Executive Summary:** {intel['executive_summary']}")
+        for label, key in (
+            ("Key Findings", "key_findings"),
+            ("Risks & Uncertainties", "risks_and_uncertainties"),
+            ("Next Research Steps", "next_research_steps"),
+        ):
+            items = intel.get(key) or []
+            if items:
+                st.markdown(f"**{label}:**")
+                for item in items:
+                    st.markdown(f"- {item}")
+        claims = intel.get("claims") or []
+        if claims:
+            with st.expander(f"Structured Claims ({len(claims)})", expanded=False):
+                for c in claims:
+                    st.markdown(
+                        f"- **[{c.get('claim_type', 'claim')}]** {c.get('claim_text', '')} "
+                        f"(evidence: `{c.get('evidence_ids', [])}`)"
+                    )
+
+    with st.expander("Grounding & Verification Evidence", expanded=False):
+        if rec.grounding_issues:
+            for issue in rec.grounding_issues:
+                st.warning(issue)
+        else:
+            st.info("No grounding issues recorded.")
+        if rec.verification_history:
+            st.json(rec.verification_history)
+
+    if rec.approval_status != "pending":
+        st.info(
+            f"Decision: **{rec.approval_status}** by `{rec.approved_by or 'unknown'}` "
+            f"at {rec.approved_at.isoformat() if rec.approved_at else 'n/a'}"
+        )
+    elif rec.status in ("succeeded", "needs_review"):
+        confirmed = st.checkbox(
+            "Confirm approval or rejection decision", key=f"intel_confirm_{rec.id}"
+        )
+        col_app, col_rej = st.columns(2)
+        can_approve = confirmed and rec.grounding_passed and rec.status == "succeeded"
+        if col_app.button("Approve", key=f"btn_approve_{rec.id}", disabled=not can_approve):
+            try:
+                updated = client.approve_intelligence(rec.id)
+                st.success(f"Approved by {updated.approved_by}.")
+                st.rerun()
+            except DashboardApiError as exc:
+                _handle_api_error(exc, session)
+        if col_rej.button("Reject", key=f"btn_reject_{rec.id}", disabled=not confirmed):
+            try:
+                updated = client.reject_intelligence(rec.id)
+                st.success(f"Rejected by {updated.approved_by}.")
+                st.rerun()
+            except DashboardApiError as exc:
+                _handle_api_error(exc, session)
+
+
+def _render_intelligence_section(client: MIPApiClient, session: DashboardSession) -> None:
+    st.header("AI Intelligence")
+    try:
+        reports = client.list_reports(limit=100, offset=0)
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+        return
+
+    if not reports:
+        st.info("No deterministic Market Reports found yet. Generate one in the Reports tab first.")
+    else:
+        report_labels = {
+            (
+                f"{str(r.report_id)[:8]} · {r.window_code} · "
+                f"{'[SYNTHETIC] ' if r.is_synthetic else ''}"
+                f"{r.created_at.strftime('%Y-%m-%d %H:%M UTC')}"
+            ): r
+            for r in reports
+        }
+        sel_col, btn_col = st.columns([4, 1])
+        chosen_rep_label = sel_col.selectbox(
+            "Source Market Report",
+            options=list(report_labels.keys()),
+            key="intel_source_report_select",
+        )
+        chosen_rep = report_labels[chosen_rep_label]
+        if btn_col.button("Generate Intelligence", key="btn_generate_intel"):
+            try:
+                res = client.request_intelligence(
+                    GenerateIntelligenceRequest(source_report_id=chosen_rep.report_id)
+                )
+                st.session_state["mip_active_intelligence_id"] = str(res.intelligence_id)
+                st.success(
+                    f"Enqueued intelligence `{res.intelligence_id}` "
+                    f"(job `{res.background_job_id}`)."
+                )
+            except DashboardApiError as exc:
+                if exc.status_code == 503:
+                    st.info(exc.message)
+                else:
+                    _handle_api_error(exc, session)
+
+    st.subheader("Intelligence History")
+    if st.button("Refresh Intelligence", key="btn_refresh_intel"):
+        st.rerun()
+    try:
+        history = client.list_intelligence(limit=50, offset=0)
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+        return
+
+    if not history:
+        st.info("No AI intelligence generations recorded yet.")
+        return
+
+    hist_labels = {
+        (
+            f"{str(r.id)[:8]} · {r.status} · grounding={r.grounding_status} · "
+            f"approval={r.approval_status}"
+        ): r.id
+        for r in history
+    }
+    active_id = st.session_state.get("mip_active_intelligence_id")
+    default_idx = 0
+    for idx, iid in enumerate(hist_labels.values()):
+        if str(iid) == active_id:
+            default_idx = idx
+            break
+
+    chosen_hist = st.selectbox(
+        "Select an AI intelligence record",
+        options=list(hist_labels.keys()),
+        index=default_idx,
+        key="intel_history_select",
+    )
+    try:
+        detail = client.get_intelligence(hist_labels[chosen_hist])
+    except DashboardApiError as exc:
+        _handle_api_error(exc, session)
+        return
+
+    _render_intelligence_viewer(client, session, detail)
+
+
 def render_dashboard(
     settings: DashboardSettings | None = None,
     *,
@@ -712,11 +880,15 @@ def render_dashboard(
         transport=transport,
     )
 
-    explorer_tab, reports_tab, ops_tab = st.tabs(["Topic Explorer", "Reports", "Operations"])
+    explorer_tab, reports_tab, intel_tab, ops_tab = st.tabs(
+        ["Topic Explorer", "Reports", "AI Intelligence", "Operations"]
+    )
     with explorer_tab:
         _render_topic_explorer_section(client, session)
     with reports_tab:
         _render_reports_section(client, session)
+    with intel_tab:
+        _render_intelligence_section(client, session)
     with ops_tab:
         _render_readiness_section(client, session)
         _render_providers_section(client, session)

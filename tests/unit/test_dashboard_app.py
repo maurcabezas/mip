@@ -37,6 +37,8 @@ class _MockBackend:
         self.topic_timeseries: dict[str, dict[str, Any]] = {}
         self.clusters: list[dict[str, Any]] = []
         self.reports: dict[str, dict[str, Any]] = {}
+        self.intelligence: dict[str, dict[str, Any]] = {}
+        self.ai_disabled: bool = False
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.jobs: list[dict[str, Any]] = [
             {
@@ -129,6 +131,75 @@ class _MockBackend:
                     "items_quarantined": 0,
                 },
             )
+
+        if path == "/api/v1/intelligence" and request.method == "GET":
+            return httpx.Response(200, json=list(self.intelligence.values()))
+
+        if path == "/api/v1/intelligence" and request.method == "POST":
+            if self.ai_disabled:
+                return httpx.Response(
+                    503,
+                    json={"detail": "AI intelligence is disabled (MIP_LLM_PROVIDER='none')."},
+                )
+            body = json.loads(request.content.decode("utf-8"))
+            iid = str(uuid.uuid4())
+            jid = str(uuid.uuid4())
+            now_iso = datetime(2026, 12, 13, 15, 0, tzinfo=UTC).isoformat()
+            self.intelligence[iid] = {
+                "id": iid,
+                "source_report_id": body["source_report_id"],
+                "background_job_id": jid,
+                "provider": "ollama",
+                "model_name": "llama3.2",
+                "prompt_version": body.get("prompt_version", "v1.0"),
+                "status": "succeeded",
+                "grounding_status": "passed",
+                "grounding_passed": True,
+                "grounding_issues": [],
+                "verification_history": [],
+                "intelligence": {
+                    "executive_summary": "Grounded summary.",
+                    "key_findings": ["Finding 1"],
+                    "risks_and_uncertainties": [],
+                    "next_research_steps": [],
+                    "claims": [],
+                },
+                "token_usage": {"input_tokens": 10, "output_tokens": 5},
+                "latency_ms": 12.0,
+                "error_message": None,
+                "approval_status": "pending",
+                "approved_by": None,
+                "approved_at": None,
+                "created_at": now_iso,
+                "updated_at": now_iso,
+            }
+            return httpx.Response(
+                202, json={"intelligence_id": iid, "background_job_id": jid, "status": "pending"}
+            )
+
+        if path.startswith("/api/v1/intelligence/") and path.endswith("/approve"):
+            iid = path.split("/")[-2]
+            rec = self.intelligence[iid]
+            if not rec["grounding_passed"] or rec["approval_status"] != "pending":
+                return httpx.Response(409, json={"detail": "Cannot approve."})
+            rec["approval_status"] = "approved"
+            rec["approved_by"] = "local-anonymous"
+            rec["approved_at"] = datetime(2026, 12, 13, 15, 1, tzinfo=UTC).isoformat()
+            return httpx.Response(200, json=rec)
+
+        if path.startswith("/api/v1/intelligence/") and path.endswith("/reject"):
+            iid = path.split("/")[-2]
+            rec = self.intelligence[iid]
+            rec["approval_status"] = "rejected"
+            rec["approved_by"] = "local-anonymous"
+            rec["approved_at"] = datetime(2026, 12, 13, 15, 1, tzinfo=UTC).isoformat()
+            return httpx.Response(200, json=rec)
+
+        if path.startswith("/api/v1/intelligence/") and request.method == "GET":
+            iid = path.split("/")[-1]
+            if iid in self.intelligence:
+                return httpx.Response(200, json=self.intelligence[iid])
+            return httpx.Response(404, json={"detail": "Not found."})
 
         if path == "/api/v1/reports" and request.method == "GET":
             summaries = [
@@ -789,3 +860,38 @@ def test_api_client_reports_and_apptest_reports_tab() -> None:
     assert not at.exception
     assert any("Market Intelligence Reports" in h.value for h in at.header)
     assert any("Classified as Seasonal." in m.value for m in at.markdown)
+
+
+def test_api_client_intelligence_and_apptest_tab() -> None:
+    from mip.api.schemas.intelligence import GenerateIntelligenceRequest
+    from mip.api.schemas.reports import GenerateReportRequest
+
+    tid = str(uuid.uuid4())
+    backend = _MockBackend()
+    ts_payload = _sample_timeseries_payload(tid)
+    backend.topics = [ts_payload["topic"]]
+    backend.topic_details[tid] = {"topic": ts_payload["topic"], "trends": [], "opportunities": []}
+    backend.topic_timeseries[tid] = ts_payload
+
+    client = MIPApiClient("http://api:8000", transport=httpx.MockTransport(backend))
+    rep = client.generate_report(GenerateReportRequest(topic_id=uuid.UUID(tid), window_code="24m"))
+
+    backend.ai_disabled = True
+    with pytest.raises(DashboardApiError) as exc_503:
+        client.request_intelligence(GenerateIntelligenceRequest(source_report_id=rep.report_id))
+    assert exc_503.value.status_code == 503
+
+    backend.ai_disabled = False
+    enq = client.request_intelligence(GenerateIntelligenceRequest(source_report_id=rep.report_id))
+    assert enq.status == "pending"
+    assert len(client.list_intelligence()) == 1
+    det = client.get_intelligence(enq.intelligence_id)
+    assert det.grounding_passed is True
+    app_rec = client.approve_intelligence(enq.intelligence_id)
+    assert app_rec.approval_status == "approved"
+
+    settings = DashboardSettings(_env_file=None, MIP_AUTH_MODE="none")
+    at = _build_app_test(settings, httpx.MockTransport(backend)).run()
+    assert not at.exception
+    assert any("AI Intelligence" in h.value for h in at.header)
+    assert any("Grounded summary." in m.value for m in at.markdown)
