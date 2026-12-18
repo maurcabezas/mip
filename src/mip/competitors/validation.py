@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import datetime
+from typing import Any
 from urllib.parse import urlparse
 
 _ISO_4217_RE = re.compile(r"^[A-Z]{3}$")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+_FORBIDDEN_KEY_PARTS = (
+    "api_key",
+    "apikey",
+    "password",
+    "token",
+    "secret",
+    "authorization",
+    "cookie",
+    "credential",
+)
 
 
 def normalize_platform_code(value: str) -> str:
@@ -79,3 +91,32 @@ def validate_timestamps(observed_at: datetime, collected_at: datetime) -> None:
         raise ValueError("observed_at must be timezone-aware.")
     if collected_at.tzinfo is None or collected_at.utcoffset() is None:
         raise ValueError("collected_at must be timezone-aware.")
+
+
+def validate_bounded_metadata(
+    payload: dict[str, Any],
+    *,
+    field_name: str = "metadata",
+    max_bytes: int = 16_384,
+    max_depth: int = 5,
+) -> dict[str, Any]:
+    """Validate JSON size, nesting depth, and reject credential-like keys."""
+    serialized = json.dumps(payload, default=str)
+    if len(serialized.encode("utf-8")) > max_bytes:
+        raise ValueError(f"{field_name} exceeds maximum size of {max_bytes} bytes.")
+
+    def _walk(obj: Any, depth: int) -> None:
+        if depth > max_depth:
+            raise ValueError(f"{field_name} exceeds maximum nesting depth of {max_depth}.")
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                key_low = str(k).lower()
+                if any(part in key_low for part in _FORBIDDEN_KEY_PARTS):
+                    raise ValueError(f"{field_name} contains forbidden credential-like key: {k!r}")
+                _walk(v, depth + 1)
+        elif isinstance(obj, list):
+            for item in obj:
+                _walk(item, depth + 1)
+
+    _walk(payload, 1)
+    return payload

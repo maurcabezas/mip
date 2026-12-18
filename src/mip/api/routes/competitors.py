@@ -1,0 +1,235 @@
+"""Authenticated Phase 6.3.2 Competitive Intelligence API routes."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Literal, cast
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mip.api.dependencies import get_db_session
+from mip.api.schemas.competitors import (
+    CompetitorResponse,
+    CreateCompetitorRequest,
+    CreateCompetitorResponse,
+    CreateObservationRequest,
+    ObservationResponse,
+)
+from mip.api.security import require_auth
+from mip.competitors.models import CompetitorIdentity, IdentityMatchKind
+from mip.competitors.service import (
+    CompetitorConflictError,
+    CompetitorNotFoundError,
+    append_observation,
+    register_competitor,
+)
+from mip.storage.competitors_repo import (
+    count_observations_for_competitor,
+    get_competitor,
+    list_competitors,
+    list_observations,
+)
+from mip.storage.models.competitors import (
+    CompetitorListingObservationRecord,
+    CompetitorRecord,
+)
+
+router = APIRouter(
+    prefix="/api/v1/competitors",
+    tags=["competitors"],
+    dependencies=[Depends(require_auth)],
+)
+
+
+def _competitor_to_response(
+    rec: CompetitorRecord, *, observation_count: int | None = None
+) -> CompetitorResponse:
+    return CompetitorResponse(
+        id=rec.id,
+        identity_key=rec.identity_key,
+        match_kind=cast(IdentityMatchKind, rec.match_kind),
+        confirmed_identity=rec.confirmed_identity,
+        canonical_name=rec.canonical_name,
+        slug=rec.slug,
+        platform_code=rec.platform_code,
+        external_id=rec.external_id,
+        normalized_domain=rec.normalized_domain,
+        website_url=rec.website_url,
+        metadata=dict(rec.metadata_json),
+        observation_count=observation_count,
+        created_at=rec.created_at,
+        updated_at=rec.updated_at,
+    )
+
+
+def _obs_to_response(rec: CompetitorListingObservationRecord) -> ObservationResponse:
+    return ObservationResponse(
+        id=rec.id,
+        observation_key=rec.observation_key,
+        competitor_id=rec.competitor_id,
+        platform_code=rec.platform_code,
+        external_listing_id=rec.external_listing_id,
+        title=rec.title,
+        listing_url=rec.listing_url,
+        category=rec.category,
+        attributes=dict(rec.attributes_json),
+        asking_price=rec.asking_price,
+        currency=rec.currency,
+        price_type=cast(Literal["asking", "unknown"], rec.price_type),
+        availability_status=rec.availability_status,
+        observed_at=rec.observed_at,
+        collected_at=rec.collected_at,
+        source_type=rec.source_type,
+        source_ref=rec.source_ref,
+        is_synthetic=rec.is_synthetic,
+        created_at=rec.created_at,
+    )
+
+
+@router.post(
+    "",
+    response_model=CreateCompetitorResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_competitor_endpoint(
+    body: CreateCompetitorRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> CreateCompetitorResponse:
+    """Register a competitor identity without silently merging name-only matches."""
+    try:
+        identity = CompetitorIdentity(
+            canonical_name=body.canonical_name,
+            platform_code=body.platform_code,
+            external_id=body.external_id,
+            normalized_domain=body.normalized_domain,
+            website_url=body.website_url,
+            metadata=body.metadata,
+        )
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    try:
+        rec, duplicates = await register_competitor(session, identity)
+    except CompetitorConflictError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    await session.commit()
+    return CreateCompetitorResponse(
+        competitor=_competitor_to_response(rec),
+        potential_duplicates=[_competitor_to_response(d) for d in duplicates],
+    )
+
+
+@router.get("", response_model=list[CompetitorResponse])
+async def list_competitors_endpoint(
+    platform_code: str | None = Query(default=None),
+    confirmed_identity: bool | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[CompetitorResponse]:
+    """List registered competitors with filtering and deterministic pagination."""
+    rows = await list_competitors(
+        session,
+        platform_code=platform_code,
+        confirmed_identity=confirmed_identity,
+        limit=limit,
+        offset=offset,
+    )
+    return [_competitor_to_response(r) for r in rows]
+
+
+@router.get("/{competitor_id}", response_model=CompetitorResponse)
+async def get_competitor_endpoint(
+    competitor_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+) -> CompetitorResponse:
+    """Retrieve a single competitor identity with its total observation count."""
+    rec = await get_competitor(session, competitor_id)
+    if rec is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Competitor not found.")
+    obs_count = await count_observations_for_competitor(session, competitor_id)
+    return _competitor_to_response(rec, observation_count=obs_count)
+
+
+@router.post(
+    "/{competitor_id}/observations",
+    response_model=ObservationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_observation_endpoint(
+    competitor_id: uuid.UUID,
+    body: CreateObservationRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> ObservationResponse:
+    """Append an immutable listing observation for a competitor."""
+    try:
+        rec = await append_observation(
+            session,
+            competitor_id,
+            observation_key=body.observation_key,
+            external_listing_id=body.external_listing_id,
+            title=body.title,
+            listing_url=body.listing_url,
+            category=body.category,
+            attributes=body.attributes,
+            asking_price=body.asking_price,
+            currency=body.currency,
+            price_type=body.price_type,
+            availability_status=body.availability_status,
+            observed_at=body.observed_at,
+            collected_at=body.collected_at,
+            source_type=body.source_type,
+            source_ref=body.source_ref,
+            is_synthetic=body.is_synthetic,
+        )
+    except CompetitorNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except CompetitorConflictError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+
+    await session.commit()
+    return _obs_to_response(rec)
+
+
+@router.get("/{competitor_id}/observations", response_model=list[ObservationResponse])
+async def list_observations_endpoint(
+    competitor_id: uuid.UUID,
+    source_type: str | None = Query(default=None),
+    is_synthetic: bool | None = Query(default=None),
+    observed_after: datetime | None = Query(default=None),
+    observed_before: datetime | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[ObservationResponse]:
+    """List append-only observations for a competitor newest first."""
+    comp = await get_competitor(session, competitor_id)
+    if comp is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Competitor not found.")
+    rows = await list_observations(
+        session,
+        competitor_id,
+        source_type=source_type,
+        is_synthetic=is_synthetic,
+        observed_after=observed_after,
+        observed_before=observed_before,
+        limit=limit,
+        offset=offset,
+    )
+    return [_obs_to_response(r) for r in rows]

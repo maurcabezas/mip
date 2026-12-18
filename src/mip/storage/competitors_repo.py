@@ -1,0 +1,191 @@
+"""Async repository for Phase 6.3.2 Competitive Intelligence persistence."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mip.storage.base import utc_now
+from mip.storage.models.competitors import (
+    CompetitorListingObservationRecord,
+    CompetitorRecord,
+)
+
+
+async def create_competitor(
+    session: AsyncSession,
+    *,
+    identity_key: str,
+    match_kind: str,
+    confirmed_identity: bool,
+    canonical_name: str,
+    slug: str,
+    platform_code: str,
+    external_id: str | None,
+    normalized_domain: str | None,
+    website_url: str | None,
+    metadata_json: dict[str, Any],
+) -> CompetitorRecord:
+    """Persist a new CompetitorRecord."""
+    now = utc_now()
+    rec = CompetitorRecord(
+        id=uuid.uuid4(),
+        identity_key=identity_key,
+        match_kind=match_kind,
+        confirmed_identity=confirmed_identity,
+        canonical_name=canonical_name,
+        slug=slug,
+        platform_code=platform_code,
+        external_id=external_id,
+        normalized_domain=normalized_domain,
+        website_url=website_url,
+        metadata_json=metadata_json,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(rec)
+    await session.flush()
+    return rec
+
+
+async def get_competitor(
+    session: AsyncSession,
+    competitor_id: uuid.UUID,
+) -> CompetitorRecord | None:
+    """Fetch a single CompetitorRecord by ID."""
+    stmt = select(CompetitorRecord).where(CompetitorRecord.id == competitor_id)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def find_competitors_by_identity_key(
+    session: AsyncSession,
+    identity_key: str,
+) -> list[CompetitorRecord]:
+    """Find existing competitors matching an identity key (for duplicate flagging)."""
+    stmt = (
+        select(CompetitorRecord)
+        .where(CompetitorRecord.identity_key == identity_key)
+        .order_by(CompetitorRecord.created_at.desc(), CompetitorRecord.id.desc())
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def list_competitors(
+    session: AsyncSession,
+    *,
+    platform_code: str | None = None,
+    confirmed_identity: bool | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[CompetitorRecord]:
+    """List competitors newest first with deterministic tie-breaker."""
+    stmt = (
+        select(CompetitorRecord)
+        .order_by(CompetitorRecord.created_at.desc(), CompetitorRecord.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    if platform_code is not None:
+        stmt = stmt.where(CompetitorRecord.platform_code == platform_code.strip().lower())
+    if confirmed_identity is not None:
+        stmt = stmt.where(CompetitorRecord.confirmed_identity == confirmed_identity)
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def count_observations_for_competitor(
+    session: AsyncSession,
+    competitor_id: uuid.UUID,
+) -> int:
+    """Count total persisted observations for a competitor."""
+    stmt = (
+        select(func.count())
+        .select_from(CompetitorListingObservationRecord)
+        .where(CompetitorListingObservationRecord.competitor_id == competitor_id)
+    )
+    return int((await session.execute(stmt)).scalar_one())
+
+
+async def create_observation(
+    session: AsyncSession,
+    *,
+    observation_key: str,
+    competitor_id: uuid.UUID,
+    platform_code: str,
+    external_listing_id: str | None,
+    title: str,
+    listing_url: str | None,
+    category: str | None,
+    attributes_json: dict[str, Any],
+    asking_price: Decimal | None,
+    currency: str | None,
+    price_type: str,
+    availability_status: str | None,
+    observed_at: datetime,
+    collected_at: datetime,
+    source_type: str,
+    source_ref: str,
+    is_synthetic: bool,
+) -> CompetitorListingObservationRecord:
+    """Append an immutable CompetitorListingObservationRecord."""
+    rec = CompetitorListingObservationRecord(
+        id=uuid.uuid4(),
+        observation_key=observation_key,
+        competitor_id=competitor_id,
+        platform_code=platform_code,
+        external_listing_id=external_listing_id,
+        title=title,
+        listing_url=listing_url,
+        category=category,
+        attributes_json=attributes_json,
+        asking_price=asking_price,
+        currency=currency,
+        price_type=price_type,
+        availability_status=availability_status,
+        observed_at=observed_at,
+        collected_at=collected_at,
+        source_type=source_type,
+        source_ref=source_ref,
+        is_synthetic=is_synthetic,
+        created_at=utc_now(),
+    )
+    session.add(rec)
+    await session.flush()
+    return rec
+
+
+async def list_observations(
+    session: AsyncSession,
+    competitor_id: uuid.UUID,
+    *,
+    source_type: str | None = None,
+    is_synthetic: bool | None = None,
+    observed_after: datetime | None = None,
+    observed_before: datetime | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[CompetitorListingObservationRecord]:
+    """List append-only observations newest first with deterministic tie-breaker."""
+    stmt = (
+        select(CompetitorListingObservationRecord)
+        .where(CompetitorListingObservationRecord.competitor_id == competitor_id)
+        .order_by(
+            CompetitorListingObservationRecord.observed_at.desc(),
+            CompetitorListingObservationRecord.id.desc(),
+        )
+        .limit(limit)
+        .offset(offset)
+    )
+    if source_type is not None:
+        stmt = stmt.where(CompetitorListingObservationRecord.source_type == source_type)
+    if is_synthetic is not None:
+        stmt = stmt.where(CompetitorListingObservationRecord.is_synthetic == is_synthetic)
+    if observed_after is not None:
+        stmt = stmt.where(CompetitorListingObservationRecord.observed_at >= observed_after)
+    if observed_before is not None:
+        stmt = stmt.where(CompetitorListingObservationRecord.observed_at <= observed_before)
+    return list((await session.execute(stmt)).scalars().all())

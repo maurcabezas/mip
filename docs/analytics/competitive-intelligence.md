@@ -22,3 +22,20 @@ Pure Python, deterministic domain package under `src/mip/competitors/` (`COMPETI
 
 ## 4. Confidence Policy
 `assess_evidence_confidence()` uses configurable thresholds in `CompetitiveMetricsConfig` (default: `LOW >= 3`, `MEDIUM >= 10` & `>= 50%` priced, `HIGH >= 25` & `>= 80%` priced; `< 3` is `INSUFFICIENT`). Confidence measures evidence sufficiency only, not commercial opportunity.
+
+---
+
+## 5. Persistence & API (Phase 6.3.2)
+
+Migration `0008_competitive_intelligence` (`down_revision = "0007_niche_comparisons"`) adds:
+- `competitors` — persisted identities with partial unique index `uq_competitors_confirmed_identity_key` (`WHERE confirmed_identity = true`) so confirmed identities cannot duplicate while name-only candidates coexist for manual review.
+- `competitor_listing_observations` — append-only observations using PostgreSQL `NUMERIC(18, 4)` for `asking_price`, composite foreign key `(competitor_id, platform_code)` with **`ON DELETE RESTRICT`** to preserve historical observations and guarantee platform consistency, unique `observation_key`, and check constraints requiring currency when a price is provided.
+
+### Authenticated Endpoints (`/api/v1/competitors`)
+| Method | Path | Purpose | Status |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/competitors` | Register competitor (returns `potential_duplicates` for name-only matches) | `201` / `409` / `422` |
+| `GET` | `/api/v1/competitors` | List competitors (`platform_code`, `confirmed_identity`, `limit`, `offset`) | `200` |
+| `GET` | `/api/v1/competitors/{competitor_id}` | Competitor details + `observation_count` | `200` / `404` |
+| `POST` | `/api/v1/competitors/{competitor_id}/observations` | Append immutable listing observation | `201` / `404` / `409` / `422` |
+| `GET` | `/api/v1/competitors/{competitor_id}/observations` | List observations (`source_type`, `is_synthetic`, `observed_after`, `observed_before`, `limit`, `offset`) | `200` / `404` |
