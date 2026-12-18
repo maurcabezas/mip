@@ -18,7 +18,11 @@ from mip.api.schemas.analytics import (
     TrendClassificationResponse,
 )
 from mip.api.schemas.intelligence import AIIntelligenceResponse, GenerateIntelligenceRequest
-from mip.api.schemas.niches import DiscoverNichesRequest, NicheCandidateResponse
+from mip.api.schemas.niches import (
+    DiscoverNichesRequest,
+    NicheCandidateResponse,
+    NicheComparisonResponse,
+)
 from mip.api.schemas.reports import GenerateReportRequest, MarketReportResponse
 from mip.dashboard.api_client import DashboardApiError, DashboardAuthError, MIPApiClient
 from mip.dashboard.auth import (
@@ -1052,11 +1056,20 @@ def render_dashboard(
         transport=transport,
     )
 
-    niche_tab, explorer_tab, reports_tab, intel_tab, ops_tab = st.tabs(
-        ["Niche Discovery", "Topic Explorer", "Reports", "AI Intelligence", "Operations"]
+    niche_tab, comp_tab, explorer_tab, reports_tab, intel_tab, ops_tab = st.tabs(
+        [
+            "Niche Discovery",
+            "Niche Comparisons",
+            "Topic Explorer",
+            "Reports",
+            "AI Intelligence",
+            "Operations",
+        ]
     )
     with niche_tab:
         _render_niche_discovery_section(client, session)
+    with comp_tab:
+        _render_niche_comparisons_section(client, session)
     with explorer_tab:
         _render_topic_explorer_section(client, session)
     with reports_tab:
@@ -1068,6 +1081,212 @@ def render_dashboard(
         _render_providers_section(client, session)
         _render_actions_section(client, session)
         _render_job_monitor_section(client, session)
+
+
+def _render_comparison_result_viewer(comp: NicheComparisonResponse) -> None:
+    """Render an immutable persisted NicheComparisonResponse snapshot."""
+    st.markdown(f"#### Comparison `{str(comp.id)[:8]}`")
+
+    if comp.data_origin in ("synthetic_only", "mixed"):
+        st.warning(
+            f"Provenance: **{comp.data_origin}** — contains synthetic data. "
+            "Do not treat relative indices or synthetic trends as real market demand."
+        )
+    else:
+        st.info(
+            "Provenance: **real_only** — relative trend interest is not absolute search volume "
+            "and does not prove commercial demand."
+        )
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Compatibility", comp.compatibility_status)
+    c2.metric("Confidence", comp.confidence)
+    c3.metric("Winner", comp.winner_slug or "None")
+    c4.metric("Version", comp.comparison_version)
+
+    st.caption(
+        f"Created: {comp.created_at.strftime('%Y-%m-%d %H:%M UTC')} · "
+        f"Compared: {', '.join(comp.compared_slugs)}"
+    )
+
+    compat = comp.result.compatibility
+    if compat.reasons:
+        st.markdown("**Compatibility Notes**")
+        for reason in compat.reasons:
+            st.write(f"- {reason}")
+    if compat.excluded_dimensions:
+        st.caption(f"Excluded dimensions: {', '.join(compat.excluded_dimensions)}")
+    if comp.result.missing_dimensions:
+        st.caption(f"Missing dimensions: {', '.join(comp.result.missing_dimensions)}")
+
+    st.markdown("**Dimension Comparison**")
+    dim_rows = []
+    for dim in comp.result.dimensions:
+        row: dict[str, object] = {
+            "dimension": dim.dimension,
+            "comparable": dim.comparable,
+            "winner": dim.winner_slug or "—",
+            "note": dim.note or "",
+        }
+        for slug, val in dim.values_by_slug.items():
+            row[slug] = "n/a" if val is None else val
+        dim_rows.append(row)
+    st.dataframe(dim_rows, width="stretch", hide_index=True)
+
+    st.markdown("**Structural Topic Similarity (not commercial opportunity)**")
+    if comp.result.similarities:
+        sim_rows = [
+            {
+                "pair": f"{s.pair[0]} vs {s.pair[1]}",
+                "topic_jaccard": s.topic_jaccard,
+                "shared_topics": ", ".join(s.shared_topic_slugs) or "none",
+                "same_classification": s.same_classification,
+            }
+            for s in comp.result.similarities
+        ]
+        st.dataframe(sim_rows, width="stretch", hide_index=True)
+    else:
+        st.caption("No pairwise similarity entries recorded.")
+
+    with st.expander("Audit Metadata & Source Provenance"):
+        st.write(f"**Source Discovery Runs:** `{[str(r) for r in comp.source_run_ids]}`")
+        st.write(f"**Candidate Niche IDs:** `{[str(n) for n in comp.candidate_niche_ids]}`")
+        st.write(f"**Scoring Versions:** `{comp.scoring_versions}`")
+
+
+def _render_niche_comparisons_section(client: MIPApiClient, session: DashboardSession) -> None:
+    """Render the Phase 6.2.3 Niche Comparisons tab."""
+    st.subheader("Niche Comparisons")
+    st.caption(
+        "Compare two or more discovered niches deterministically. "
+        "Comparisons are persisted as immutable snapshots."
+    )
+
+    try:
+        candidates = client.list_niches(limit=200)
+    except DashboardAuthError:
+        clear_token_session()
+        st.stop()
+        return
+    except DashboardApiError as exc:
+        st.error(f"Could not load niche candidates: {exc}")
+        candidates = []
+
+    st.markdown("### Create Comparison")
+    if len(candidates) < 2:
+        st.info("At least two discovered niches are required to create a comparison.")
+    else:
+        cand_map = {
+            f"{c.title} · {c.market_code} · run {str(c.run_id)[:8]} · {c.data_origin} "
+            f"({str(c.id)[:8]})": c
+            for c in candidates
+        }
+        selected_labels = st.multiselect(
+            "Select discovered niches to compare (cross-run allowed)",
+            options=list(cand_map.keys()),
+            key="comparison_selected_niches",
+        )
+        if len(selected_labels) == 1:
+            st.warning("Select at least two niches to compare.")
+        submitting = bool(st.session_state.get("comparison_submitting", False))
+        if st.button(
+            "Compare Niches",
+            key="compare_niches_btn",
+            disabled=len(selected_labels) < 2 or submitting,
+        ):
+            st.session_state["comparison_submitting"] = True
+            try:
+                selected_ids = [cand_map[lbl].id for lbl in selected_labels]
+                with st.spinner("Comparing niches and persisting snapshot..."):
+                    created = client.create_niche_comparison(selected_ids)
+                st.session_state["selected_comparison_id"] = str(created.id)
+                st.success(f"Comparison `{str(created.id)[:8]}` saved.")
+            except DashboardAuthError:
+                clear_token_session()
+                st.stop()
+                return
+            except DashboardApiError as exc:
+                st.error(f"Comparison failed: {exc}")
+            finally:
+                st.session_state["comparison_submitting"] = False
+
+    st.markdown("### Comparison History")
+    f1, f2, f3 = st.columns([2, 2, 1])
+    compat_filter = f1.selectbox(
+        "Compatibility Filter",
+        options=["All", "comparable", "partially_comparable", "not_comparable"],
+        key="comparison_filter_compat",
+    )
+    origin_filter = f2.selectbox(
+        "Provenance Filter",
+        options=["All", "synthetic_only", "real_only", "mixed"],
+        key="comparison_filter_origin",
+    )
+    if f3.button("Refresh", key="comparison_history_refresh"):
+        st.rerun()
+
+    filter_sig = (compat_filter, origin_filter)
+    if st.session_state.get("comparison_filter_sig") != filter_sig:
+        st.session_state["comparison_filter_sig"] = filter_sig
+        st.session_state["comparison_history_offset"] = 0
+
+    offset = int(st.session_state.get("comparison_history_offset", 0))
+    page_size = 20
+    try:
+        fetched = client.list_niche_comparisons(
+            compatibility_status=None if compat_filter == "All" else compat_filter,
+            data_origin=None if origin_filter == "All" else origin_filter,
+            limit=page_size + 1,
+            offset=offset,
+        )
+    except DashboardAuthError:
+        clear_token_session()
+        st.stop()
+        return
+    except DashboardApiError as exc:
+        st.error(f"Could not load comparison history: {exc}")
+        return
+
+    has_next = len(fetched) > page_size
+    history = fetched[:page_size]
+
+    if not history:
+        st.info("No saved niche comparisons match the current filters.")
+    else:
+        hist_map = {
+            f"{str(h.id)[:8]} · {h.compatibility_status} · {h.data_origin} · "
+            f"{h.created_at.strftime('%Y-%m-%d %H:%M UTC')}": h
+            for h in history
+        }
+        default_idx = 0
+        active_id = st.session_state.get("selected_comparison_id")
+        if active_id:
+            for idx, h in enumerate(history):
+                if str(h.id) == str(active_id):
+                    default_idx = idx
+                    break
+        chosen_label = st.selectbox(
+            "Select comparison snapshot",
+            options=list(hist_map.keys()),
+            index=default_idx,
+            key="comparison_history_select",
+        )
+        selected_comp = hist_map[chosen_label]
+        st.session_state["selected_comparison_id"] = str(selected_comp.id)
+
+        p1, p2 = st.columns(2)
+        if p1.button("Previous Page", key="comp_prev_page", disabled=offset == 0):
+            st.session_state["comparison_history_offset"] = max(0, offset - page_size)
+            st.rerun()
+        if p2.button("Next Page", key="comp_next_page", disabled=not has_next):
+            st.session_state["comparison_history_offset"] = offset + page_size
+            st.rerun()
+
+        try:
+            detail = client.get_niche_comparison(selected_comp.id)
+        except DashboardApiError:
+            detail = selected_comp
+        _render_comparison_result_viewer(detail)
 
 
 def main() -> None:

@@ -124,3 +124,14 @@ Relative indices (such as Google Trends `interest_index`) must not be interprete
 | Candidate belongs to a non-`succeeded` discovery run | `422 Unprocessable Entity` |
 | Discovery run has missing or invalid stored `config_json` | `422 Unprocessable Entity` |
 | Incompatible candidates | `201 Created` (`compatibility_status = "not_comparable"`, `winner_slug = null`) |
+
+---
+
+## 10. Dashboard Workflow (Phase 6.2.3)
+
+The **Niche Comparisons** tab (immediately after **Niche Discovery**) communicates exclusively through `MIPApiClient`:
+
+- **Candidate selection**: `st.multiselect` over persisted candidates (`GET /api/v1/niches?limit=200`). Cross-run selection is supported; each label shows title, market, short run ID, and provenance.
+- **Comparison creation**: Clicking `Compare Niches` (disabled when fewer than 2 niches are selected or while submitting) calls `POST /api/v1/niches/comparisons` and selects the newly created snapshot ID.
+- **Result viewer**: Renders the persisted `NicheComparisonResponse` directly (never recomputing), showing provenance warnings, compatibility status/notes, confidence, winner (`None` when tied or incomparable), dimension comparison table, structural topic similarity table (explicitly labeled as not commercial opportunity), and audit metadata (`source_run_ids`, `candidate_niche_ids`, `scoring_versions`).
+- **Comparison history**: Filterable by `compatibility_status` and `data_origin`. Uses honest **limit-plus-one** pagination (`limit=21` for a page size of `20`), resetting `offset` to `0` whenever filters change. Historical snapshots survive source deletion.
