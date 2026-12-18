@@ -34,6 +34,7 @@ from mip.api.schemas.niches import (
     DiscoverNichesRequest,
     DiscoverNichesResponse,
     NicheCandidateResponse,
+    NicheComparisonResponse,
     NicheDiscoveryRunResponse,
 )
 from mip.api.schemas.reports import (
@@ -439,3 +440,35 @@ class MIPApiClient:
         """Retrieve a single niche candidate with constituent topics and provenance."""
         data = self._request_json("GET", f"/api/v1/niches/{niche_id}")
         return NicheCandidateResponse.model_validate(data)
+
+    def create_niche_comparison(self, niche_ids: list[uuid.UUID]) -> NicheComparisonResponse:
+        """Create and persist an immutable deterministic comparison snapshot (HTTP 201)."""
+        data = self._request_json(
+            "POST",
+            "/api/v1/niches/comparisons",
+            json_body={"niche_ids": [str(nid) for nid in niche_ids]},
+            allowed_statuses=(201,),
+        )
+        return NicheComparisonResponse.model_validate(data)
+
+    def list_niche_comparisons(
+        self,
+        *,
+        compatibility_status: str | None = None,
+        data_origin: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[NicheComparisonResponse]:
+        """List persisted niche comparison snapshots newest first."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if compatibility_status is not None:
+            params["compatibility_status"] = compatibility_status
+        if data_origin is not None:
+            params["data_origin"] = data_origin
+        data = self._request_json("GET", "/api/v1/niches/comparisons", params=params)
+        return [NicheComparisonResponse.model_validate(item) for item in data]
+
+    def get_niche_comparison(self, comparison_id: uuid.UUID) -> NicheComparisonResponse:
+        """Retrieve a single immutable niche comparison snapshot."""
+        data = self._request_json("GET", f"/api/v1/niches/comparisons/{comparison_id}")
+        return NicheComparisonResponse.model_validate(data)
