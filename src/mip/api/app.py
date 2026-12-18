@@ -14,6 +14,7 @@ from mip.api.middleware import RequestContextMiddleware
 from mip.api.routes import (
     analytics,
     auth,
+    competitors,
     evidence,
     health,
     ingestion,
@@ -107,4 +108,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(reports.router)
     app.include_router(intelligence.router)
     app.include_router(niches.router)
+    app.include_router(competitors.router)
     return app
