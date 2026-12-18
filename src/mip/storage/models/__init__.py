@@ -17,6 +17,7 @@ from mip.storage.models.jobs import BackgroundJob, JobStatus
 from mip.storage.models.niches import (
     NicheCandidateRecord,
     NicheCandidateTopicRecord,
+    NicheComparisonRecord,
     NicheDiscoveryRunRecord,
 )
 from mip.storage.models.observations import (
@@ -42,6 +43,7 @@ __all__ = [
     "MarketReportRecord",
     "NicheCandidateRecord",
     "NicheCandidateTopicRecord",
+    "NicheComparisonRecord",
     "NicheDiscoveryRunRecord",
     "NormalizedObservation",
     "OpportunityScore",

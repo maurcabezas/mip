@@ -13,6 +13,7 @@ from mip.storage.base import utc_now
 from mip.storage.models.niches import (
     NicheCandidateRecord,
     NicheCandidateTopicRecord,
+    NicheComparisonRecord,
     NicheDiscoveryRunRecord,
 )
 
@@ -199,3 +200,87 @@ async def get_niche_candidate_by_id(
     """Fetch a single NicheCandidateRecord with its constituent topics."""
     stmt = select(NicheCandidateRecord).where(NicheCandidateRecord.id == niche_id)
     return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_niche_candidates_with_runs(
+    session: AsyncSession,
+    niche_ids: list[uuid.UUID],
+) -> list[tuple[NicheCandidateRecord, NicheDiscoveryRunRecord]]:
+    """Load candidate niches and their parent discovery runs in one query."""
+    if not niche_ids:
+        return []
+    stmt = (
+        select(NicheCandidateRecord, NicheDiscoveryRunRecord)
+        .join(NicheDiscoveryRunRecord, NicheDiscoveryRunRecord.id == NicheCandidateRecord.run_id)
+        .where(NicheCandidateRecord.id.in_(niche_ids))
+    )
+    return [(cand, run) for cand, run in (await session.execute(stmt)).all()]
+
+
+async def create_niche_comparison(
+    session: AsyncSession,
+    *,
+    comparison_version: str,
+    compatibility_status: str,
+    confidence: str,
+    contains_synthetic_data: bool,
+    contains_real_data: bool,
+    data_origin: str,
+    winner_slug: str | None,
+    candidate_niche_ids: list[str],
+    compared_slugs: list[str],
+    source_run_ids: list[str],
+    scoring_versions: dict[str, str],
+    result_json: dict[str, Any],
+) -> NicheComparisonRecord:
+    """Persist an immutable NicheComparisonRecord snapshot."""
+    rec = NicheComparisonRecord(
+        id=uuid.uuid4(),
+        comparison_version=comparison_version,
+        compatibility_status=compatibility_status,
+        confidence=confidence,
+        contains_synthetic_data=contains_synthetic_data,
+        contains_real_data=contains_real_data,
+        data_origin=data_origin,
+        winner_slug=winner_slug,
+        candidate_niche_ids_json=candidate_niche_ids,
+        compared_slugs_json=compared_slugs,
+        source_run_ids_json=source_run_ids,
+        scoring_versions_json=scoring_versions,
+        result_json=result_json,
+        created_at=utc_now(),
+    )
+    session.add(rec)
+    await session.flush()
+    return rec
+
+
+async def get_niche_comparison(
+    session: AsyncSession,
+    comparison_id: uuid.UUID,
+) -> NicheComparisonRecord | None:
+    """Retrieve a single persisted NicheComparisonRecord by ID."""
+    stmt = select(NicheComparisonRecord).where(NicheComparisonRecord.id == comparison_id)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def list_niche_comparisons(
+    session: AsyncSession,
+    *,
+    compatibility_status: str | None = None,
+    data_origin: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[NicheComparisonRecord]:
+    """List comparison snapshots newest first with deterministic tie-breaker."""
+    stmt = (
+        select(NicheComparisonRecord)
+        .order_by(NicheComparisonRecord.created_at.desc(), NicheComparisonRecord.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    if compatibility_status is not None:
+        stmt = stmt.where(NicheComparisonRecord.compatibility_status == compatibility_status)
+    if data_origin is not None:
+        stmt = stmt.where(NicheComparisonRecord.data_origin == data_origin)
+    return list((await session.execute(stmt)).scalars().all())

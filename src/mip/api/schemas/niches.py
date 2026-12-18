@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from mip.niches.comparison import NicheComparisonResult
+
 
 class DiscoverNichesRequest(BaseModel):
     """Request payload to enqueue a Niche Discovery run."""
@@ -78,4 +80,29 @@ class NicheCandidateResponse(BaseModel):
     evidence_observation_ids: list[int] = Field(default_factory=list)
     insufficient_data_reason: str | None = None
     members: list[NicheMemberResponse] = Field(default_factory=list)
+    created_at: datetime
+
+
+class CreateNicheComparisonRequest(BaseModel):
+    """Request payload to create and persist an immutable niche comparison snapshot."""
+
+    niche_ids: list[uuid.UUID] = Field(..., min_length=2)
+
+
+class NicheComparisonResponse(BaseModel):
+    """Persisted immutable niche comparison snapshot."""
+
+    id: uuid.UUID
+    comparison_version: str
+    compatibility_status: Literal["comparable", "partially_comparable", "not_comparable"]
+    confidence: Literal["HIGH", "MEDIUM", "LOW", "INSUFFICIENT"]
+    contains_synthetic_data: bool
+    contains_real_data: bool
+    data_origin: Literal["synthetic_only", "real_only", "mixed"]
+    winner_slug: str | None = None
+    candidate_niche_ids: list[uuid.UUID] = Field(default_factory=list)
+    compared_slugs: list[str] = Field(default_factory=list)
+    source_run_ids: list[uuid.UUID] = Field(default_factory=list)
+    scoring_versions: dict[str, str] = Field(default_factory=dict)
+    result: NicheComparisonResult
     created_at: datetime

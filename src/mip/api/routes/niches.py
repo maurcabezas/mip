@@ -10,26 +10,41 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mip.api.dependencies import get_db_session
 from mip.api.schemas.niches import (
+    CreateNicheComparisonRequest,
     DiscoverNichesRequest,
     DiscoverNichesResponse,
     NicheCandidateResponse,
+    NicheComparisonResponse,
     NicheDiscoveryRunResponse,
     NicheMemberResponse,
 )
 from mip.api.security import require_auth
+from mip.niches.comparison import NicheComparisonResult
 from mip.niches.discovery import (
     NICHE_DISCOVERY_VERSION,
     NICHE_SCORING_VERSION,
     NicheScoringConfig,
 )
+from mip.niches.service import (
+    ComparisonInputError,
+    ComparisonNotFoundError,
+    ComparisonSourceIntegrityError,
+    create_and_persist_comparison,
+)
 from mip.storage.jobs_repo import enqueue_job
-from mip.storage.models.niches import NicheCandidateRecord, NicheDiscoveryRunRecord
+from mip.storage.models.niches import (
+    NicheCandidateRecord,
+    NicheComparisonRecord,
+    NicheDiscoveryRunRecord,
+)
 from mip.storage.niches_repo import (
     create_discovery_run,
     get_discovery_run,
     get_niche_candidate_by_id,
+    get_niche_comparison,
     list_discovery_runs,
     list_niche_candidates,
+    list_niche_comparisons,
 )
 
 router = APIRouter(
@@ -179,6 +194,88 @@ async def list_niches_endpoint(
         offset=offset,
     )
     return [_cand_to_response(c) for c in rows]
+
+
+def _comparison_to_response(c: NicheComparisonRecord) -> NicheComparisonResponse:
+    return NicheComparisonResponse(
+        id=c.id,
+        comparison_version=c.comparison_version,
+        compatibility_status=cast(
+            Literal["comparable", "partially_comparable", "not_comparable"],
+            c.compatibility_status,
+        ),
+        confidence=cast(Literal["HIGH", "MEDIUM", "LOW", "INSUFFICIENT"], c.confidence),
+        contains_synthetic_data=c.contains_synthetic_data,
+        contains_real_data=c.contains_real_data,
+        data_origin=cast(Literal["synthetic_only", "real_only", "mixed"], c.data_origin),
+        winner_slug=c.winner_slug,
+        candidate_niche_ids=[uuid.UUID(nid) for nid in c.candidate_niche_ids_json],
+        compared_slugs=list(c.compared_slugs_json),
+        source_run_ids=[uuid.UUID(rid) for rid in c.source_run_ids_json],
+        scoring_versions=dict(c.scoring_versions_json),
+        result=NicheComparisonResult.model_validate(c.result_json),
+        created_at=c.created_at,
+    )
+
+
+@router.post(
+    "/comparisons",
+    response_model=NicheComparisonResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_comparison_endpoint(
+    body: CreateNicheComparisonRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> NicheComparisonResponse:
+    """Create and persist an immutable deterministic comparison snapshot."""
+    try:
+        rec = await create_and_persist_comparison(session, body.niche_ids)
+    except ComparisonNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except (ComparisonInputError, ComparisonSourceIntegrityError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    await session.commit()
+    return _comparison_to_response(rec)
+
+
+@router.get("/comparisons", response_model=list[NicheComparisonResponse])
+async def list_comparisons_endpoint(
+    compatibility_status: Literal["comparable", "partially_comparable", "not_comparable"]
+    | None = Query(default=None),
+    data_origin: Literal["synthetic_only", "real_only", "mixed"] | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[NicheComparisonResponse]:
+    """List persisted niche comparison snapshots newest first."""
+    rows = await list_niche_comparisons(
+        session,
+        compatibility_status=compatibility_status,
+        data_origin=data_origin,
+        limit=limit,
+        offset=offset,
+    )
+    return [_comparison_to_response(c) for c in rows]
+
+
+@router.get("/comparisons/{comparison_id}", response_model=NicheComparisonResponse)
+async def get_comparison_endpoint(
+    comparison_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+) -> NicheComparisonResponse:
+    """Retrieve a single immutable niche comparison snapshot."""
+    rec = await get_niche_comparison(session, comparison_id)
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Niche comparison not found."
+        )
+    return _comparison_to_response(rec)
 
 
 @router.get("/{niche_id}", response_model=NicheCandidateResponse)
