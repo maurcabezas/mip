@@ -16,23 +16,32 @@ from mip.api.schemas.competitors import (
     CreateCompetitorRequest,
     CreateCompetitorResponse,
     CreateObservationRequest,
+    CsvImportPreviewRequest,
+    CsvImportResponse,
     ObservationResponse,
 )
-from mip.api.security import require_auth
+from mip.api.security import AuthContext, require_auth
 from mip.competitors.models import CompetitorIdentity, IdentityMatchKind
 from mip.competitors.service import (
     CompetitorConflictError,
     CompetitorNotFoundError,
+    CsvImportConflictError,
+    CsvImportNotFoundError,
     append_observation,
+    confirm_csv_import,
+    preview_csv_import,
     register_competitor,
 )
 from mip.storage.competitors_repo import (
     count_observations_for_competitor,
     get_competitor,
+    get_csv_import,
     list_competitors,
+    list_csv_imports,
     list_observations,
 )
 from mip.storage.models.competitors import (
+    CompetitorCsvImportRecord,
     CompetitorListingObservationRecord,
     CompetitorRecord,
 )
@@ -147,6 +156,91 @@ async def list_competitors_endpoint(
         offset=offset,
     )
     return [_competitor_to_response(r) for r in rows]
+
+
+def _import_to_response(rec: CompetitorCsvImportRecord) -> CsvImportResponse:
+    return CsvImportResponse(
+        id=rec.id,
+        filename_sanitised=rec.filename_sanitised,
+        file_checksum_sha256=rec.file_checksum_sha256,
+        status=cast(Literal["previewed", "confirmed"], rec.status),
+        total_rows=rec.total_rows,
+        accepted_count=rec.accepted_count,
+        rejected_count=rec.rejected_count,
+        duplicate_count=rec.duplicate_count,
+        contains_synthetic_data=rec.contains_synthetic_data,
+        created_by=rec.created_by,
+        row_errors=list(rec.row_errors_json),
+        created_at=rec.created_at,
+        confirmed_at=rec.confirmed_at,
+    )
+
+
+@router.post(
+    "/imports/preview",
+    response_model=CsvImportResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def preview_csv_import_endpoint(
+    body: CsvImportPreviewRequest,
+    principal: AuthContext = Depends(require_auth),
+    session: AsyncSession = Depends(get_db_session),
+) -> CsvImportResponse:
+    """Validate and preview a competitor CSV import without writing observations."""
+    try:
+        rec = await preview_csv_import(
+            session,
+            body.csv_content.encode("utf-8"),
+            filename=body.filename,
+            created_by=principal.actor,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    await session.commit()
+    return _import_to_response(rec)
+
+
+@router.get("/imports", response_model=list[CsvImportResponse])
+async def list_csv_imports_endpoint(
+    status_filter: Literal["previewed", "confirmed"] | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[CsvImportResponse]:
+    """List CSV import records newest first."""
+    rows = await list_csv_imports(session, status=status_filter, limit=limit, offset=offset)
+    return [_import_to_response(r) for r in rows]
+
+
+@router.get("/imports/{import_id}", response_model=CsvImportResponse)
+async def get_csv_import_endpoint(
+    import_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+) -> CsvImportResponse:
+    """Retrieve a single CSV import preview or confirmation summary."""
+    rec = await get_csv_import(session, import_id)
+    if rec is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="CSV import not found.")
+    return _import_to_response(rec)
+
+
+@router.post("/imports/{import_id}/confirm", response_model=CsvImportResponse)
+async def confirm_csv_import_endpoint(
+    import_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+) -> CsvImportResponse:
+    """Atomically lock and confirm a previewed CSV import."""
+    try:
+        rec = await confirm_csv_import(session, import_id)
+    except CsvImportNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (CsvImportConflictError, CompetitorConflictError) as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    await session.commit()
+    return _import_to_response(rec)
 
 
 @router.get("/{competitor_id}", response_model=CompetitorResponse)

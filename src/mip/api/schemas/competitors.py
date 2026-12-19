@@ -91,3 +91,28 @@ class ObservationResponse(BaseModel):
     source_ref: str
     is_synthetic: bool
     created_at: datetime
+
+
+class CsvImportPreviewRequest(BaseModel):
+    """Request payload to preview a UTF-8 CSV import."""
+
+    filename: str = Field(default="import.csv", max_length=255)
+    csv_content: str = Field(..., min_length=1)
+
+
+class CsvImportResponse(BaseModel):
+    """Persisted CSV import preview/confirmation summary."""
+
+    id: uuid.UUID
+    filename_sanitised: str
+    file_checksum_sha256: str
+    status: Literal["previewed", "confirmed"]
+    total_rows: int
+    accepted_count: int
+    rejected_count: int
+    duplicate_count: int
+    contains_synthetic_data: bool
+    created_by: str | None = None
+    row_errors: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: datetime
+    confirmed_at: datetime | None = None

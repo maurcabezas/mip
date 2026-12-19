@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mip.storage.base import utc_now
 from mip.storage.models.competitors import (
+    CompetitorCsvImportRecord,
     CompetitorListingObservationRecord,
     CompetitorRecord,
 )
@@ -188,4 +189,93 @@ async def list_observations(
         stmt = stmt.where(CompetitorListingObservationRecord.observed_at >= observed_after)
     if observed_before is not None:
         stmt = stmt.where(CompetitorListingObservationRecord.observed_at <= observed_before)
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def find_existing_observation_keys(
+    session: AsyncSession,
+    keys: list[str],
+) -> set[str]:
+    """Return the subset of observation_keys that already exist."""
+    if not keys:
+        return set()
+    stmt = select(CompetitorListingObservationRecord.observation_key).where(
+        CompetitorListingObservationRecord.observation_key.in_(keys)
+    )
+    return set((await session.execute(stmt)).scalars().all())
+
+
+async def create_csv_import(
+    session: AsyncSession,
+    *,
+    filename_sanitised: str,
+    file_checksum_sha256: str,
+    total_rows: int,
+    accepted_count: int,
+    rejected_count: int,
+    duplicate_count: int,
+    contains_synthetic_data: bool,
+    created_by: str | None,
+    preview_payload_json: list[dict[str, Any]],
+    row_errors_json: list[dict[str, Any]],
+) -> CompetitorCsvImportRecord:
+    """Persist a CSV import preview record."""
+    rec = CompetitorCsvImportRecord(
+        id=uuid.uuid4(),
+        filename_sanitised=filename_sanitised,
+        file_checksum_sha256=file_checksum_sha256,
+        status="previewed",
+        total_rows=total_rows,
+        accepted_count=accepted_count,
+        rejected_count=rejected_count,
+        duplicate_count=duplicate_count,
+        contains_synthetic_data=contains_synthetic_data,
+        created_by=created_by,
+        preview_payload_json=preview_payload_json,
+        row_errors_json=row_errors_json,
+        created_at=utc_now(),
+    )
+    session.add(rec)
+    await session.flush()
+    return rec
+
+
+async def get_csv_import(
+    session: AsyncSession,
+    import_id: uuid.UUID,
+) -> CompetitorCsvImportRecord | None:
+    """Fetch a single CSV import record by ID."""
+    stmt = select(CompetitorCsvImportRecord).where(CompetitorCsvImportRecord.id == import_id)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_csv_import_for_update(
+    session: AsyncSession,
+    import_id: uuid.UUID,
+) -> CompetitorCsvImportRecord | None:
+    """Fetch a CSV import record locked FOR UPDATE for atomic confirmation."""
+    stmt = (
+        select(CompetitorCsvImportRecord)
+        .where(CompetitorCsvImportRecord.id == import_id)
+        .with_for_update()
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def list_csv_imports(
+    session: AsyncSession,
+    *,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[CompetitorCsvImportRecord]:
+    """List CSV import records newest first with deterministic tie-breaker."""
+    stmt = (
+        select(CompetitorCsvImportRecord)
+        .order_by(CompetitorCsvImportRecord.created_at.desc(), CompetitorCsvImportRecord.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    if status is not None:
+        stmt = stmt.where(CompetitorCsvImportRecord.status == status)
     return list((await session.execute(stmt)).scalars().all())

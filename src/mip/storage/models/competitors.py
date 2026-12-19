@@ -13,6 +13,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Index,
+    Integer,
     Numeric,
     String,
     Text,
@@ -125,4 +126,41 @@ class CompetitorListingObservationRecord(Base):
             name="comp_obs_unknown_price_must_be_null",
         ),
         Index("ix_comp_obs_competitor_observed", "competitor_id", "observed_at"),
+    )
+
+
+class CompetitorCsvImportRecord(Base):
+    """Auditable record for a Phase 6.3.3 CSV import preview and confirmation."""
+
+    __tablename__ = "competitor_csv_imports"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    filename_sanitised: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="previewed", server_default=text("'previewed'")
+    )
+    total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    accepted_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rejected_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duplicate_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    contains_synthetic_data: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    preview_payload_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    row_errors_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=text("now()")
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('previewed', 'confirmed')",
+            name="comp_csv_import_status_valid",
+        ),
+        Index("ix_comp_csv_imports_created", "created_at"),
     )

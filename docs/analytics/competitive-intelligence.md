@@ -39,3 +39,12 @@ Migration `0008_competitive_intelligence` (`down_revision = "0007_niche_comparis
 | `GET` | `/api/v1/competitors/{competitor_id}` | Competitor details + `observation_count` | `200` / `404` |
 | `POST` | `/api/v1/competitors/{competitor_id}/observations` | Append immutable listing observation | `201` / `404` / `409` / `422` |
 | `GET` | `/api/v1/competitors/{competitor_id}/observations` | List observations (`source_type`, `is_synthetic`, `observed_after`, `observed_before`, `limit`, `offset`) | `200` / `404` |
+
+---
+
+## 6. CSV Import & Provenance Pipeline (Phase 6.3.3)
+
+Migration `0009_competitor_csv_imports` (`down_revision = "0008_competitive_intelligence"`) adds `competitor_csv_imports`.
+- **Two-stage workflow**: `POST /api/v1/competitors/imports/preview` parses & validates UTF-8 CSV (max 2 MB, max 2,000 rows) without writing any observations; `POST /api/v1/competitors/imports/{import_id}/confirm` locks the import row with `SELECT ... FOR UPDATE`, inserts accepted observations with `source_type='csv_import'` and default `source_ref='csv:<import_id>:row:<n>'`, and marks the import `confirmed` in one transaction.
+- **Competitor resolution**: Supports `competitor_id`, `competitor_external_id`, and `competitor_domain`. Never resolves by name similarity and never creates or merges competitors.
+- **Retention**: The original raw CSV file is not retained; only the sanitised filename, SHA-256 checksum, summary counts, validated preview payload, and row-level errors are persisted.
