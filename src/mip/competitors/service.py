@@ -10,16 +10,22 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mip.competitors.csv_import import CsvRowError, ParsedCsvRow, parse_competitor_csv
 from mip.competitors.metrics import compute_identity_key
 from mip.competitors.models import CompetitorIdentity, ListingObservation, PriceType
 from mip.competitors.validation import slugify_name, validate_bounded_metadata
+from mip.storage.base import utc_now
 from mip.storage.competitors_repo import (
     create_competitor,
+    create_csv_import,
     create_observation,
     find_competitors_by_identity_key,
+    find_existing_observation_keys,
     get_competitor,
+    get_csv_import_for_update,
 )
 from mip.storage.models.competitors import (
+    CompetitorCsvImportRecord,
     CompetitorListingObservationRecord,
     CompetitorRecord,
 )
@@ -141,3 +147,145 @@ async def append_observation(
         raise CompetitorConflictError(
             f"Observation with key {observation_key!r} already exists."
         ) from exc
+
+
+class CsvImportNotFoundError(LookupError):
+    """Raised when a requested CSV import record does not exist."""
+
+
+class CsvImportConflictError(ValueError):
+    """Raised when attempting to confirm an already-confirmed CSV import."""
+
+
+async def _resolve_competitor_for_row(
+    session: AsyncSession,
+    row: ParsedCsvRow,
+) -> CompetitorRecord | None:
+    """Resolve a CSV row to an existing confirmed competitor (never by name)."""
+    if row.competitor_id is not None:
+        comp = await get_competitor(session, row.competitor_id)
+        if comp is None or comp.platform_code != row.platform_code:
+            return None
+        return comp
+    if row.competitor_external_id:
+        key = f"{row.platform_code}:id:{row.competitor_external_id.strip()}"
+        matches = [
+            c for c in await find_competitors_by_identity_key(session, key) if c.confirmed_identity
+        ]
+        return matches[0] if len(matches) == 1 else None
+    if row.competitor_domain:
+        key = f"{row.platform_code}:domain:{row.competitor_domain}"
+        matches = [
+            c for c in await find_competitors_by_identity_key(session, key) if c.confirmed_identity
+        ]
+        return matches[0] if len(matches) == 1 else None
+    return None
+
+
+async def preview_csv_import(
+    session: AsyncSession,
+    raw_bytes: bytes,
+    *,
+    filename: str = "import.csv",
+    created_by: str | None = None,
+) -> CompetitorCsvImportRecord:
+    """Parse CSV and persist a preview record without writing any observations."""
+    parsed = parse_competitor_csv(raw_bytes, filename=filename)
+    existing_keys = await find_existing_observation_keys(
+        session, [r.observation_key for r in parsed.accepted_rows]
+    )
+
+    ready_payload: list[dict[str, Any]] = []
+    errors: list[CsvRowError] = list(parsed.errors)
+    dup_count = parsed.duplicate_in_file_count
+
+    for row in parsed.accepted_rows:
+        if row.observation_key in existing_keys:
+            dup_count += 1
+            errors.append(
+                CsvRowError(
+                    row_number=row.row_number,
+                    observation_key=row.observation_key,
+                    reason=f"Observation key already exists in database: {row.observation_key!r}.",
+                    kind="duplicate_existing",
+                )
+            )
+            continue
+        comp = await _resolve_competitor_for_row(session, row)
+        if comp is None:
+            errors.append(
+                CsvRowError(
+                    row_number=row.row_number,
+                    observation_key=row.observation_key,
+                    reason="No matching existing confirmed competitor found for platform.",
+                    kind="unknown_competitor",
+                )
+            )
+            continue
+        item = row.model_dump(mode="json")
+        item["resolved_competitor_id"] = str(comp.id)
+        ready_payload.append(item)
+
+    return await create_csv_import(
+        session,
+        filename_sanitised=parsed.filename_sanitised,
+        file_checksum_sha256=parsed.file_checksum_sha256,
+        total_rows=parsed.total_rows,
+        accepted_count=len(ready_payload),
+        rejected_count=len(errors),
+        duplicate_count=dup_count,
+        contains_synthetic_data=parsed.contains_synthetic_data,
+        created_by=created_by,
+        preview_payload_json=ready_payload,
+        row_errors_json=[e.model_dump(mode="json") for e in errors],
+    )
+
+
+async def confirm_csv_import(
+    session: AsyncSession,
+    import_id: uuid.UUID,
+) -> CompetitorCsvImportRecord:
+    """Atomically lock the import record, insert accepted observations, and mark confirmed."""
+    imp = await get_csv_import_for_update(session, import_id)
+    if imp is None:
+        raise CsvImportNotFoundError(f"CSV import {import_id} not found.")
+    if imp.status == "confirmed":
+        raise CsvImportConflictError(f"CSV import {import_id} has already been confirmed.")
+
+    for item in imp.preview_payload_json:
+        comp_id = uuid.UUID(str(item["resolved_competitor_id"]))
+        obs_at = datetime.fromisoformat(str(item["observed_at"]))
+        col_at = datetime.fromisoformat(str(item["collected_at"]))
+        price_str = item.get("asking_price")
+        asking_price = Decimal(str(price_str)) if price_str is not None else None
+        source_ref = str(item.get("source_ref") or f"csv:{imp.id}:row:{item['row_number']}")
+        try:
+            await create_observation(
+                session,
+                observation_key=str(item["observation_key"]),
+                competitor_id=comp_id,
+                platform_code=str(item["platform_code"]),
+                external_listing_id=item.get("external_listing_id"),
+                title=str(item["title"]),
+                listing_url=item.get("listing_url"),
+                category=item.get("category"),
+                attributes_json=dict(item.get("attributes") or {}),
+                asking_price=asking_price,
+                currency=item.get("currency"),
+                price_type=str(item.get("price_type") or "asking"),
+                availability_status=item.get("availability_status"),
+                observed_at=obs_at,
+                collected_at=col_at,
+                source_type="csv_import",
+                source_ref=source_ref[:255],
+                is_synthetic=bool(item.get("is_synthetic", False)),
+            )
+        except IntegrityError as exc:
+            raise CompetitorConflictError(
+                f"Observation key {item['observation_key']!r} conflicted during confirmation."
+            ) from exc
+
+    imp.status = "confirmed"
+    imp.confirmed_at = utc_now()
+    await session.flush()
+    return imp
