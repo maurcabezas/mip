@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mip.competitors.csv_import import CsvRowError, ParsedCsvRow, parse_competitor_csv
+from mip.competitors.landscape import LandscapeScope, build_landscape_snapshot
 from mip.competitors.metrics import compute_identity_key
 from mip.competitors.models import CompetitorIdentity, ListingObservation, PriceType
 from mip.competitors.validation import slugify_name, validate_bounded_metadata
@@ -18,13 +21,16 @@ from mip.storage.base import utc_now
 from mip.storage.competitors_repo import (
     create_competitor,
     create_csv_import,
+    create_landscape_snapshot,
     create_observation,
     find_competitors_by_identity_key,
     find_existing_observation_keys,
     get_competitor,
     get_csv_import_for_update,
+    load_landscape_source_records,
 )
 from mip.storage.models.competitors import (
+    CompetitiveLandscapeSnapshotRecord,
     CompetitorCsvImportRecord,
     CompetitorListingObservationRecord,
     CompetitorRecord,
@@ -289,3 +295,120 @@ async def confirm_csv_import(
     imp.confirmed_at = utc_now()
     await session.flush()
     return imp
+
+
+MAX_LANDSCAPE_COMPETITORS = 200
+MAX_LANDSCAPE_OBSERVATIONS = 20_000
+
+
+async def create_and_persist_landscape_snapshot(
+    session: AsyncSession,
+    *,
+    platform_code: str | None = None,
+    category: str | None = None,
+    competitor_ids: list[uuid.UUID] | None = None,
+    observed_after: datetime | None = None,
+    observed_before: datetime | None = None,
+    created_by: str | None = None,
+) -> CompetitiveLandscapeSnapshotRecord:
+    """Build and persist an immutable Competitive Landscape Snapshot."""
+    if (
+        observed_after is not None
+        and observed_before is not None
+        and observed_after > observed_before
+    ):
+        raise ValueError("observed_after must be <= observed_before.")
+    if competitor_ids is not None and len(competitor_ids) > MAX_LANDSCAPE_COMPETITORS:
+        raise ValueError(
+            f"Too many competitors requested ({len(competitor_ids)} > {MAX_LANDSCAPE_COMPETITORS})."
+        )
+
+    rows = await load_landscape_source_records(
+        session,
+        platform_code=platform_code,
+        category=category,
+        competitor_ids=competitor_ids,
+        observed_after=observed_after,
+        observed_before=observed_before,
+        max_observations=MAX_LANDSCAPE_OBSERVATIONS,
+    )
+    if len(rows) > MAX_LANDSCAPE_OBSERVATIONS:
+        raise ValueError(
+            f"Scope exceeds maximum of {MAX_LANDSCAPE_OBSERVATIONS} observations; narrow filters."
+        )
+
+    comp_ids_seen = sorted({str(comp.id) for _, comp in rows})
+    if len(comp_ids_seen) > MAX_LANDSCAPE_COMPETITORS:
+        raise ValueError(
+            f"Scope includes {len(comp_ids_seen)} competitors "
+            f"(max {MAX_LANDSCAPE_COMPETITORS}); narrow filters."
+        )
+
+    domain_obs: list[ListingObservation] = []
+    source_obs_ids: list[str] = []
+    source_import_ids: set[str] = set()
+    comp_keys: set[str] = set()
+
+    for obs, comp in rows:
+        source_obs_ids.append(str(obs.id))
+        comp_keys.add(comp.identity_key)
+        if obs.source_type == "csv_import" and obs.source_ref.startswith("csv:"):
+            parts = obs.source_ref.split(":")
+            if len(parts) >= 2 and parts[1]:
+                source_import_ids.add(parts[1])
+        domain_obs.append(
+            ListingObservation(
+                observation_id=obs.observation_key,
+                competitor_key=comp.identity_key,
+                external_listing_id=obs.external_listing_id,
+                title=obs.title,
+                listing_url=obs.listing_url,
+                category=obs.category,
+                attributes=dict(obs.attributes_json),
+                asking_price=float(obs.asking_price) if obs.asking_price is not None else None,
+                currency=obs.currency,
+                price_type=cast(PriceType, obs.price_type),
+                availability_status=obs.availability_status,
+                observed_at=obs.observed_at,
+                collected_at=obs.collected_at,
+                source_type=obs.source_type,
+                source_ref=obs.source_ref,
+                is_synthetic=obs.is_synthetic,
+            )
+        )
+
+    scope = LandscapeScope(
+        platform_code=platform_code.strip().lower() if platform_code else None,
+        category=category,
+        competitor_keys=sorted(comp_keys),
+        observed_after=observed_after,
+        observed_before=observed_before,
+    )
+    snapshot = build_landscape_snapshot(
+        domain_obs,
+        scope=scope,
+        generated_at=utc_now(),
+    )
+    result_dict = snapshot.model_dump(mode="json")
+    canonical_json = json.dumps(result_dict, sort_keys=True, separators=(",", ":"))
+    checksum = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
+    return await create_landscape_snapshot(
+        session,
+        snapshot_version=snapshot.snapshot_version,
+        platform_code=scope.platform_code,
+        category=scope.category,
+        confidence=snapshot.confidence.level,
+        data_origin=snapshot.provenance.data_origin,
+        contains_synthetic_data=snapshot.provenance.contains_synthetic_data,
+        contains_real_data=snapshot.provenance.contains_real_data,
+        competitor_count=snapshot.competitor_count,
+        observation_count=snapshot.observation_count,
+        result_checksum_sha256=checksum,
+        scope_json=scope.model_dump(mode="json"),
+        source_competitor_ids=comp_ids_seen,
+        source_observation_ids=source_obs_ids,
+        source_import_ids=sorted(source_import_ids),
+        result_json=result_dict,
+        created_by=created_by,
+    )

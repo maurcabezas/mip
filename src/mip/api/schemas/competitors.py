@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from mip.competitors.landscape import CompetitiveLandscapeSnapshot
 from mip.competitors.models import IdentityMatchKind, PriceType
 
 
@@ -116,3 +117,36 @@ class CsvImportResponse(BaseModel):
     row_errors: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
     confirmed_at: datetime | None = None
+
+
+class CreateLandscapeSnapshotRequest(BaseModel):
+    """Request payload to build and persist an immutable competitive landscape snapshot."""
+
+    platform_code: str | None = Field(default=None, max_length=64)
+    category: str | None = Field(default=None, max_length=255)
+    competitor_ids: list[uuid.UUID] | None = None
+    observed_after: datetime | None = None
+    observed_before: datetime | None = None
+
+
+class LandscapeSnapshotResponse(BaseModel):
+    """Persisted immutable competitive landscape snapshot."""
+
+    id: uuid.UUID
+    snapshot_version: str
+    platform_code: str | None = None
+    category: str | None = None
+    confidence: Literal["HIGH", "MEDIUM", "LOW", "INSUFFICIENT"]
+    data_origin: Literal["synthetic_only", "real_only", "mixed"]
+    contains_synthetic_data: bool
+    contains_real_data: bool
+    competitor_count: int
+    observation_count: int
+    result_checksum_sha256: str
+    scope: dict[str, Any] = Field(default_factory=dict)
+    source_competitor_ids: list[str] = Field(default_factory=list)
+    source_observation_ids: list[str] = Field(default_factory=list)
+    source_import_ids: list[str] = Field(default_factory=list)
+    result: CompetitiveLandscapeSnapshot
+    created_by: str | None = None
+    created_at: datetime

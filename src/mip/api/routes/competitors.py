@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Literal, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,12 +15,16 @@ from mip.api.schemas.competitors import (
     CompetitorResponse,
     CreateCompetitorRequest,
     CreateCompetitorResponse,
+    CreateLandscapeSnapshotRequest,
     CreateObservationRequest,
     CsvImportPreviewRequest,
     CsvImportResponse,
+    LandscapeSnapshotResponse,
     ObservationResponse,
 )
 from mip.api.security import AuthContext, require_auth
+from mip.competitors.export import export_landscape_json, export_landscape_markdown
+from mip.competitors.landscape import CompetitiveLandscapeSnapshot
 from mip.competitors.models import CompetitorIdentity, IdentityMatchKind
 from mip.competitors.service import (
     CompetitorConflictError,
@@ -29,6 +33,7 @@ from mip.competitors.service import (
     CsvImportNotFoundError,
     append_observation,
     confirm_csv_import,
+    create_and_persist_landscape_snapshot,
     preview_csv_import,
     register_competitor,
 )
@@ -36,11 +41,14 @@ from mip.storage.competitors_repo import (
     count_observations_for_competitor,
     get_competitor,
     get_csv_import,
+    get_landscape_snapshot,
     list_competitors,
     list_csv_imports,
+    list_landscape_snapshots,
     list_observations,
 )
 from mip.storage.models.competitors import (
+    CompetitiveLandscapeSnapshotRecord,
     CompetitorCsvImportRecord,
     CompetitorListingObservationRecord,
     CompetitorRecord,
@@ -241,6 +249,144 @@ async def confirm_csv_import_endpoint(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     await session.commit()
     return _import_to_response(rec)
+
+
+def _landscape_to_response(
+    rec: CompetitiveLandscapeSnapshotRecord,
+) -> LandscapeSnapshotResponse:
+    return LandscapeSnapshotResponse(
+        id=rec.id,
+        snapshot_version=rec.snapshot_version,
+        platform_code=rec.platform_code,
+        category=rec.category,
+        confidence=cast(Literal["HIGH", "MEDIUM", "LOW", "INSUFFICIENT"], rec.confidence),
+        data_origin=cast(Literal["synthetic_only", "real_only", "mixed"], rec.data_origin),
+        contains_synthetic_data=rec.contains_synthetic_data,
+        contains_real_data=rec.contains_real_data,
+        competitor_count=rec.competitor_count,
+        observation_count=rec.observation_count,
+        result_checksum_sha256=rec.result_checksum_sha256,
+        scope=dict(rec.scope_json),
+        source_competitor_ids=list(rec.source_competitor_ids_json),
+        source_observation_ids=list(rec.source_observation_ids_json),
+        source_import_ids=list(rec.source_import_ids_json),
+        result=CompetitiveLandscapeSnapshot.model_validate(rec.result_json),
+        created_by=rec.created_by,
+        created_at=rec.created_at,
+    )
+
+
+@router.post(
+    "/landscapes",
+    response_model=LandscapeSnapshotResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_landscape_snapshot_endpoint(
+    body: CreateLandscapeSnapshotRequest,
+    principal: AuthContext = Depends(require_auth),
+    session: AsyncSession = Depends(get_db_session),
+) -> LandscapeSnapshotResponse:
+    """Build and persist an immutable competitive landscape snapshot."""
+    try:
+        rec = await create_and_persist_landscape_snapshot(
+            session,
+            platform_code=body.platform_code,
+            category=body.category,
+            competitor_ids=body.competitor_ids,
+            observed_after=body.observed_after,
+            observed_before=body.observed_before,
+            created_by=principal.actor,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    await session.commit()
+    return _landscape_to_response(rec)
+
+
+@router.get("/landscapes", response_model=list[LandscapeSnapshotResponse])
+async def list_landscape_snapshots_endpoint(
+    platform_code: str | None = Query(default=None),
+    data_origin: Literal["synthetic_only", "real_only", "mixed"] | None = Query(default=None),
+    confidence: Literal["HIGH", "MEDIUM", "LOW", "INSUFFICIENT"] | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[LandscapeSnapshotResponse]:
+    """List immutable competitive landscape snapshots newest first."""
+    rows = await list_landscape_snapshots(
+        session,
+        platform_code=platform_code,
+        data_origin=data_origin,
+        confidence=confidence,
+        limit=limit,
+        offset=offset,
+    )
+    return [_landscape_to_response(r) for r in rows]
+
+
+@router.get("/landscapes/{snapshot_id}", response_model=LandscapeSnapshotResponse)
+async def get_landscape_snapshot_endpoint(
+    snapshot_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+) -> LandscapeSnapshotResponse:
+    """Retrieve a single immutable competitive landscape snapshot."""
+    rec = await get_landscape_snapshot(session, snapshot_id)
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Landscape snapshot not found."
+        )
+    return _landscape_to_response(rec)
+
+
+@router.get("/landscapes/{snapshot_id}/export")
+async def export_landscape_snapshot_endpoint(
+    snapshot_id: uuid.UUID,
+    export_format: Literal["json", "markdown"] = Query(default="json", alias="format"),
+    session: AsyncSession = Depends(get_db_session),
+) -> Response:
+    """Export a persisted immutable landscape snapshot without recalculating metrics."""
+    rec = await get_landscape_snapshot(session, snapshot_id)
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Landscape snapshot not found."
+        )
+    snap = CompetitiveLandscapeSnapshot.model_validate(rec.result_json)
+    short_id = str(rec.id)[:8]
+    if export_format == "markdown":
+        content = export_landscape_markdown(
+            snapshot_id=rec.id,
+            result_checksum_sha256=rec.result_checksum_sha256,
+            snapshot=snap,
+            source_competitor_ids=list(rec.source_competitor_ids_json),
+            source_observation_ids=list(rec.source_observation_ids_json),
+            source_import_ids=list(rec.source_import_ids_json),
+            created_by=rec.created_by,
+        )
+        return Response(
+            content=content,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="landscape-{short_id}.md"',
+            },
+        )
+    content = export_landscape_json(
+        snapshot_id=rec.id,
+        result_checksum_sha256=rec.result_checksum_sha256,
+        snapshot=snap,
+        source_competitor_ids=list(rec.source_competitor_ids_json),
+        source_observation_ids=list(rec.source_observation_ids_json),
+        source_import_ids=list(rec.source_import_ids_json),
+        created_by=rec.created_by,
+    )
+    return Response(
+        content=content,
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="landscape-{short_id}.json"',
+        },
+    )
 
 
 @router.get("/{competitor_id}", response_model=CompetitorResponse)

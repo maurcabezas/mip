@@ -164,3 +164,52 @@ class CompetitorCsvImportRecord(Base):
         ),
         Index("ix_comp_csv_imports_created", "created_at"),
     )
+
+
+class CompetitiveLandscapeSnapshotRecord(Base):
+    """Immutable snapshot of a deterministic Competitive Landscape assessment."""
+
+    __tablename__ = "competitive_landscape_snapshots"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    snapshot_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    platform_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    category: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    confidence: Mapped[str] = mapped_column(String(16), nullable=False)
+    data_origin: Mapped[str] = mapped_column(String(16), nullable=False)
+    contains_synthetic_data: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    contains_real_data: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    competitor_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    observation_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    result_checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    source_competitor_ids_json: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    source_observation_ids_json: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    source_import_ids_json: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    result_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    created_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, server_default=text("now()")
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "confidence IN ('HIGH', 'MEDIUM', 'LOW', 'INSUFFICIENT')",
+            name="comp_landscape_confidence_valid",
+        ),
+        CheckConstraint(
+            "data_origin IN ('synthetic_only', 'real_only', 'mixed')",
+            name="comp_landscape_data_origin_valid",
+        ),
+        Index("ix_comp_landscapes_created", "created_at"),
+    )
