@@ -12,6 +12,7 @@ from mip.storage.models.analytics import (
 from mip.storage.models.audit import AuditEvent
 from mip.storage.models.catalog import GeographicMarket, Keyword
 from mip.storage.models.competitors import (
+    CompetitiveLandscapeSnapshotRecord,
     CompetitorCsvImportRecord,
     CompetitorListingObservationRecord,
     CompetitorRecord,
@@ -39,6 +40,7 @@ __all__ = [
     "BackgroundJob",
     "ClusterMembership",
     "CollectionJob",
+    "CompetitiveLandscapeSnapshotRecord",
     "CompetitorCsvImportRecord",
     "CompetitorListingObservationRecord",
     "CompetitorRecord",
