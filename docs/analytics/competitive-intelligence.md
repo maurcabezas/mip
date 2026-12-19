@@ -48,3 +48,12 @@ Migration `0009_competitor_csv_imports` (`down_revision = "0008_competitive_inte
 - **Two-stage workflow**: `POST /api/v1/competitors/imports/preview` parses & validates UTF-8 CSV (max 2 MB, max 2,000 rows) without writing any observations; `POST /api/v1/competitors/imports/{import_id}/confirm` locks the import row with `SELECT ... FOR UPDATE`, inserts accepted observations with `source_type='csv_import'` and default `source_ref='csv:<import_id>:row:<n>'`, and marks the import `confirmed` in one transaction.
 - **Competitor resolution**: Supports `competitor_id`, `competitor_external_id`, and `competitor_domain`. Never resolves by name similarity and never creates or merges competitors.
 - **Retention**: The original raw CSV file is not retained; only the sanitised filename, SHA-256 checksum, summary counts, validated preview payload, and row-level errors are persisted.
+
+---
+
+## 7. Dashboard Workflow (Phase 6.3.5)
+
+The **Competitive Intelligence** tab (immediately after **Niche Comparisons**) communicates exclusively through `MIPApiClient`:
+- **Competitor Explorer**: Filter by `platform_code` and identity status (`Confirmed` / `Name candidate`), and browse paginated listing observations showing `asking_price`, `currency`, `price_type`, provenance, and `observed_at`.
+- **Landscape Snapshots**: Create immutable snapshots with duplicate-submission protection, browse history with provenance/confidence filters and honest limit-plus-one pagination (`limit=21`, page size `20`), and download server-generated JSON and Markdown exports directly.
+- **Disclaimers**: Prominent synthetic/mixed provenance warnings are displayed; asking prices are explicitly labelled as asking prices (not transaction prices).

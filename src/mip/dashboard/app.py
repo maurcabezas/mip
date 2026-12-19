@@ -17,6 +17,10 @@ from mip.api.schemas.analytics import (
     TopicTimeSeriesResponse,
     TrendClassificationResponse,
 )
+from mip.api.schemas.competitors import (
+    CreateLandscapeSnapshotRequest,
+    LandscapeSnapshotResponse,
+)
 from mip.api.schemas.intelligence import AIIntelligenceResponse, GenerateIntelligenceRequest
 from mip.api.schemas.niches import (
     DiscoverNichesRequest,
@@ -1056,10 +1060,11 @@ def render_dashboard(
         transport=transport,
     )
 
-    niche_tab, comp_tab, explorer_tab, reports_tab, intel_tab, ops_tab = st.tabs(
+    niche_tab, comp_tab, ci_tab, explorer_tab, reports_tab, intel_tab, ops_tab = st.tabs(
         [
             "Niche Discovery",
             "Niche Comparisons",
+            "Competitive Intelligence",
             "Topic Explorer",
             "Reports",
             "AI Intelligence",
@@ -1070,6 +1075,8 @@ def render_dashboard(
         _render_niche_discovery_section(client, session)
     with comp_tab:
         _render_niche_comparisons_section(client, session)
+    with ci_tab:
+        _render_competitive_intelligence_section(client, session)
     with explorer_tab:
         _render_topic_explorer_section(client, session)
     with reports_tab:
@@ -1287,6 +1294,291 @@ def _render_niche_comparisons_section(client: MIPApiClient, session: DashboardSe
         except DashboardApiError:
             detail = selected_comp
         _render_comparison_result_viewer(detail)
+
+
+def _render_landscape_snapshot_viewer(
+    client: MIPApiClient, snap: LandscapeSnapshotResponse
+) -> None:
+    """Render an immutable persisted LandscapeSnapshotResponse."""
+    st.markdown(f"#### Snapshot `{str(snap.id)[:8]}`")
+
+    if snap.data_origin in ("synthetic_only", "mixed"):
+        st.warning(
+            f"Provenance: **{snap.data_origin}** — contains synthetic observations. "
+            "Do not treat synthetic prices or listings as real-world market evidence."
+        )
+    else:
+        st.info(
+            "Provenance: **real_only** — asking prices are not transaction prices and "
+            "observed catalogue counts do not represent market share."
+        )
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Confidence", snap.confidence)
+    c2.metric("Competitors", snap.competitor_count)
+    c3.metric("Observations", snap.observation_count)
+    c4.metric("Version", snap.snapshot_version)
+
+    st.caption(
+        f"Created: {snap.created_at.strftime('%Y-%m-%d %H:%M UTC')} · "
+        f"Platform: {snap.platform_code or 'all'} · Category: {snap.category or 'all'}"
+    )
+
+    st.markdown("**Overall Asking-Price Distributions (asking prices, not transaction prices)**")
+    if snap.result.overall_price_distributions:
+        dist_rows = [
+            {
+                "currency": d.currency,
+                "price_type": d.price_type,
+                "count": d.count,
+                "min": "n/a" if d.minimum is None else d.minimum,
+                "p25": "n/a" if d.p25 is None else d.p25,
+                "median": "n/a" if d.median is None else d.median,
+                "p75": "n/a" if d.p75 is None else d.p75,
+                "max": "n/a" if d.maximum is None else d.maximum,
+            }
+            for d in snap.result.overall_price_distributions
+        ]
+        st.dataframe(dist_rows, width="stretch", hide_index=True)
+    else:
+        st.caption("No priced observations available in this snapshot.")
+
+    st.markdown("**Competitor Summaries (observed sample only)**")
+    if snap.result.competitors:
+        comp_rows = [
+            {
+                "competitor": c.competitor_key,
+                "observations": c.observation_count,
+                "identified_listings": c.identified_listing_count,
+                "unidentified": c.unidentified_observation_count,
+                "provenance": c.provenance.data_origin,
+                "confidence": c.confidence.level,
+            }
+            for c in snap.result.competitors
+        ]
+        st.dataframe(comp_rows, width="stretch", hide_index=True)
+    else:
+        st.caption("No competitors included in this snapshot.")
+
+    if snap.result.limitations:
+        st.markdown("**Limitations**")
+        for lim in snap.result.limitations:
+            st.write(f"- {lim}")
+
+    short_id = str(snap.id)[:8]
+    e1, e2 = st.columns(2)
+    try:
+        json_text = client.export_landscape_snapshot(snap.id, export_format="json")
+        e1.download_button(
+            "Download JSON",
+            data=json_text,
+            file_name=f"landscape-{short_id}.json",
+            mime="application/json",
+            key=f"dl_json_{snap.id}",
+        )
+    except DashboardApiError as exc:
+        e1.caption(f"JSON export unavailable: {exc}")
+    try:
+        md_text = client.export_landscape_snapshot(snap.id, export_format="markdown")
+        e2.download_button(
+            "Download Markdown",
+            data=md_text,
+            file_name=f"landscape-{short_id}.md",
+            mime="text/markdown",
+            key=f"dl_md_{snap.id}",
+        )
+    except DashboardApiError as exc:
+        e2.caption(f"Markdown export unavailable: {exc}")
+
+
+def _render_competitive_intelligence_section(
+    client: MIPApiClient, session: DashboardSession
+) -> None:
+    """Render the Phase 6.3.5 Competitive Intelligence tab."""
+    st.subheader("Competitive Intelligence")
+    st.caption(
+        "Explore registered competitors, observed listings, and immutable landscape snapshots. "
+        "Asking prices are not transaction prices."
+    )
+
+    st.markdown("### Competitor Explorer")
+    cf1, cf2 = st.columns(2)
+    plat_filter = cf1.text_input("Platform filter", value="", key="comp_explorer_platform").strip()
+    conf_filter = cf2.selectbox(
+        "Identity status",
+        options=["All", "Confirmed", "Name candidate"],
+        key="comp_explorer_confirmed",
+    )
+    confirmed_arg: bool | None = None
+    if conf_filter == "Confirmed":
+        confirmed_arg = True
+    elif conf_filter == "Name candidate":
+        confirmed_arg = False
+
+    try:
+        competitors = client.list_competitors(
+            platform_code=plat_filter or None,
+            confirmed_identity=confirmed_arg,
+            limit=100,
+        )
+    except DashboardAuthError:
+        clear_token_session()
+        st.stop()
+        return
+    except DashboardApiError as exc:
+        st.error(f"Could not load competitors: {exc}")
+        competitors = []
+
+    if not competitors:
+        st.info("No competitors match the current filters.")
+    else:
+        comp_map = {
+            f"{c.canonical_name} · {c.platform_code} ({str(c.id)[:8]})": c for c in competitors
+        }
+        chosen_comp_label = st.selectbox(
+            "Select competitor",
+            options=list(comp_map.keys()),
+            key="comp_explorer_select",
+        )
+        selected_comp = comp_map[chosen_comp_label]
+        if st.session_state.get("comp_obs_comp_id") != str(selected_comp.id):
+            st.session_state["comp_obs_comp_id"] = str(selected_comp.id)
+            st.session_state["comp_obs_offset"] = 0
+
+        obs_offset = int(st.session_state.get("comp_obs_offset", 0))
+        obs_page_size = 20
+        try:
+            obs_fetched = client.list_competitor_observations(
+                selected_comp.id, limit=obs_page_size + 1, offset=obs_offset
+            )
+        except DashboardApiError as exc:
+            st.error(f"Could not load observations: {exc}")
+            obs_fetched = []
+
+        obs_has_next = len(obs_fetched) > obs_page_size
+        obs_page = obs_fetched[:obs_page_size]
+        if obs_page:
+            obs_rows = [
+                {
+                    "title": o.title,
+                    "asking_price": "unknown" if o.asking_price is None else str(o.asking_price),
+                    "currency": o.currency or "n/a",
+                    "price_type": o.price_type,
+                    "source_type": o.source_type,
+                    "is_synthetic": o.is_synthetic,
+                    "observed_at": o.observed_at.strftime("%Y-%m-%d %H:%M UTC"),
+                }
+                for o in obs_page
+            ]
+            st.dataframe(obs_rows, width="stretch", hide_index=True)
+            op1, op2 = st.columns(2)
+            if op1.button("Previous Observations", key="comp_obs_prev", disabled=obs_offset == 0):
+                st.session_state["comp_obs_offset"] = max(0, obs_offset - obs_page_size)
+                st.rerun()
+            if op2.button("Next Observations", key="comp_obs_next", disabled=not obs_has_next):
+                st.session_state["comp_obs_offset"] = obs_offset + obs_page_size
+                st.rerun()
+        else:
+            st.caption("No listing observations recorded for this competitor.")
+
+    st.markdown("### Create Landscape Snapshot")
+    sf1, sf2 = st.columns(2)
+    snap_plat = sf1.text_input("Platform (optional)", value="", key="comp_snap_platform").strip()
+    snap_cat = sf2.text_input("Category (optional)", value="", key="comp_snap_category").strip()
+    submitting = bool(st.session_state.get("comp_snapshot_submitting", False))
+    if st.button("Create Snapshot", key="comp_create_snapshot_btn", disabled=submitting):
+        st.session_state["comp_snapshot_submitting"] = True
+        try:
+            req = CreateLandscapeSnapshotRequest(
+                platform_code=snap_plat or None,
+                category=snap_cat or None,
+            )
+            with st.spinner("Building and persisting landscape snapshot..."):
+                created = client.create_landscape_snapshot(req)
+            st.session_state["comp_snapshot_id"] = str(created.id)
+            st.success(f"Snapshot `{str(created.id)[:8]}` saved.")
+        except DashboardAuthError:
+            clear_token_session()
+            st.stop()
+            return
+        except DashboardApiError as exc:
+            st.error(f"Snapshot creation failed: {exc}")
+        finally:
+            st.session_state["comp_snapshot_submitting"] = False
+
+    st.markdown("### Landscape Snapshot History")
+    hf1, hf2, hf3 = st.columns([2, 2, 1])
+    hist_origin = hf1.selectbox(
+        "Provenance filter",
+        options=["All", "synthetic_only", "real_only", "mixed"],
+        key="comp_snap_filter_origin",
+    )
+    hist_conf = hf2.selectbox(
+        "Confidence filter",
+        options=["All", "HIGH", "MEDIUM", "LOW", "INSUFFICIENT"],
+        key="comp_snap_filter_conf",
+    )
+    if hf3.button("Refresh", key="comp_snap_refresh"):
+        st.rerun()
+
+    sig = (hist_origin, hist_conf)
+    if st.session_state.get("comp_snap_filter_sig") != sig:
+        st.session_state["comp_snap_filter_sig"] = sig
+        st.session_state["comp_snapshot_offset"] = 0
+
+    snap_offset = int(st.session_state.get("comp_snapshot_offset", 0))
+    snap_page_size = 20
+    try:
+        snaps_fetched = client.list_landscape_snapshots(
+            data_origin=None if hist_origin == "All" else hist_origin,
+            confidence=None if hist_conf == "All" else hist_conf,
+            limit=snap_page_size + 1,
+            offset=snap_offset,
+        )
+    except DashboardAuthError:
+        clear_token_session()
+        st.stop()
+        return
+    except DashboardApiError as exc:
+        st.error(f"Could not load landscape snapshots: {exc}")
+        return
+
+    snap_has_next = len(snaps_fetched) > snap_page_size
+    snaps = snaps_fetched[:snap_page_size]
+    if not snaps:
+        st.info("No landscape snapshots match the current filters.")
+        return
+
+    snap_map = {
+        f"{str(s.id)[:8]} · {s.confidence} · {s.data_origin} · "
+        f"{s.created_at.strftime('%Y-%m-%d %H:%M UTC')}": s
+        for s in snaps
+    }
+    default_idx = 0
+    active_snap_id = st.session_state.get("comp_snapshot_id")
+    if active_snap_id:
+        for idx, s in enumerate(snaps):
+            if str(s.id) == str(active_snap_id):
+                default_idx = idx
+                break
+    chosen_snap_label = st.selectbox(
+        "Select snapshot",
+        options=list(snap_map.keys()),
+        index=default_idx,
+        key="comp_snap_history_select",
+    )
+    selected_snap = snap_map[chosen_snap_label]
+    st.session_state["comp_snapshot_id"] = str(selected_snap.id)
+
+    sp1, sp2 = st.columns(2)
+    if sp1.button("Previous Snapshots", key="comp_snap_prev", disabled=snap_offset == 0):
+        st.session_state["comp_snapshot_offset"] = max(0, snap_offset - snap_page_size)
+        st.rerun()
+    if sp2.button("Next Snapshots", key="comp_snap_next", disabled=not snap_has_next):
+        st.session_state["comp_snapshot_offset"] = snap_offset + snap_page_size
+        st.rerun()
+
+    _render_landscape_snapshot_viewer(client, selected_snap)
 
 
 def main() -> None:
