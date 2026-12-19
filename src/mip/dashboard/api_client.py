@@ -20,6 +20,12 @@ from mip.api.schemas.common import (
     DetailedReadinessResponse,
     HealthResponse,
 )
+from mip.api.schemas.competitors import (
+    CompetitorResponse,
+    CreateLandscapeSnapshotRequest,
+    LandscapeSnapshotResponse,
+    ObservationResponse,
+)
 from mip.api.schemas.ingestion import (
     EnqueueJobResponse,
     IngestionRunResponse,
@@ -472,3 +478,95 @@ class MIPApiClient:
         """Retrieve a single immutable niche comparison snapshot."""
         data = self._request_json("GET", f"/api/v1/niches/comparisons/{comparison_id}")
         return NicheComparisonResponse.model_validate(data)
+
+    def list_competitors(
+        self,
+        *,
+        platform_code: str | None = None,
+        confirmed_identity: bool | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[CompetitorResponse]:
+        """List registered competitors with filtering and pagination."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if platform_code is not None:
+            params["platform_code"] = platform_code
+        if confirmed_identity is not None:
+            params["confirmed_identity"] = confirmed_identity
+        data = self._request_json("GET", "/api/v1/competitors", params=params)
+        return [CompetitorResponse.model_validate(item) for item in data]
+
+    def get_competitor(self, competitor_id: uuid.UUID) -> CompetitorResponse:
+        """Retrieve a single competitor identity with observation count."""
+        data = self._request_json("GET", f"/api/v1/competitors/{competitor_id}")
+        return CompetitorResponse.model_validate(data)
+
+    def list_competitor_observations(
+        self,
+        competitor_id: uuid.UUID,
+        *,
+        source_type: str | None = None,
+        is_synthetic: bool | None = None,
+        limit: int = 21,
+        offset: int = 0,
+    ) -> list[ObservationResponse]:
+        """List append-only observations for a competitor newest first."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if source_type is not None:
+            params["source_type"] = source_type
+        if is_synthetic is not None:
+            params["is_synthetic"] = is_synthetic
+        data = self._request_json(
+            "GET", f"/api/v1/competitors/{competitor_id}/observations", params=params
+        )
+        return [ObservationResponse.model_validate(item) for item in data]
+
+    def create_landscape_snapshot(
+        self, request: CreateLandscapeSnapshotRequest
+    ) -> LandscapeSnapshotResponse:
+        """Synchronously build and persist a competitive landscape snapshot (HTTP 201)."""
+        data = self._request_json(
+            "POST",
+            "/api/v1/competitors/landscapes",
+            json_body=request.model_dump(mode="json", exclude_none=True),
+            allowed_statuses=(201,),
+        )
+        return LandscapeSnapshotResponse.model_validate(data)
+
+    def list_landscape_snapshots(
+        self,
+        *,
+        platform_code: str | None = None,
+        data_origin: str | None = None,
+        confidence: str | None = None,
+        limit: int = 21,
+        offset: int = 0,
+    ) -> list[LandscapeSnapshotResponse]:
+        """List persisted competitive landscape snapshots newest first."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if platform_code is not None:
+            params["platform_code"] = platform_code
+        if data_origin is not None:
+            params["data_origin"] = data_origin
+        if confidence is not None:
+            params["confidence"] = confidence
+        data = self._request_json("GET", "/api/v1/competitors/landscapes", params=params)
+        return [LandscapeSnapshotResponse.model_validate(item) for item in data]
+
+    def get_landscape_snapshot(self, snapshot_id: uuid.UUID) -> LandscapeSnapshotResponse:
+        """Retrieve a single persisted competitive landscape snapshot."""
+        data = self._request_json("GET", f"/api/v1/competitors/landscapes/{snapshot_id}")
+        return LandscapeSnapshotResponse.model_validate(data)
+
+    def export_landscape_snapshot(
+        self,
+        snapshot_id: uuid.UUID,
+        *,
+        export_format: Literal["json", "markdown"] = "json",
+    ) -> str:
+        """Download a server-generated deterministic export (JSON or Markdown)."""
+        return self._request_text(
+            "GET",
+            f"/api/v1/competitors/landscapes/{snapshot_id}/export",
+            params={"format": export_format},
+        )
