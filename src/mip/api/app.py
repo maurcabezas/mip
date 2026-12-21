@@ -23,6 +23,7 @@ from mip.api.routes import (
     observations,
     providers,
     reports,
+    signals,
     system,
 )
 from mip.api.schemas.common import ErrorResponse
@@ -109,4 +110,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(intelligence.router)
     app.include_router(niches.router)
     app.include_router(competitors.router)
+    app.include_router(signals.router)
     return app
