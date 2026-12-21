@@ -33,6 +33,7 @@ from mip.storage.models.observations import (
 )
 from mip.storage.models.providers import CollectionJob, Provider, ProviderConfig
 from mip.storage.models.reports import MarketReportRecord
+from mip.storage.models.signals import DetectedSignalRecord, SignalLifecycleEventRecord
 
 __all__ = [
     "AIIntelligenceReportRecord",
@@ -46,6 +47,7 @@ __all__ = [
     "CompetitorRecord",
     "ContentEvidence",
     "DataQualityRecord",
+    "DetectedSignalRecord",
     "Embedding",
     "GeographicMarket",
     "JobStatus",
@@ -61,6 +63,7 @@ __all__ = [
     "ProviderConfig",
     "RawObservation",
     "SemanticCluster",
+    "SignalLifecycleEventRecord",
     "Topic",
     "TopicKeyword",
     "TrendClassification",
