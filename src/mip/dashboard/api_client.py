@@ -48,6 +48,10 @@ from mip.api.schemas.reports import (
     MarketReportResponse,
     MarketReportSummaryResponse,
 )
+from mip.api.schemas.signals import (
+    DetectedSignalResponse,
+    TransitionLifecycleRequest,
+)
 
 
 class DashboardApiError(RuntimeError):
@@ -570,3 +574,44 @@ class MIPApiClient:
             f"/api/v1/competitors/landscapes/{snapshot_id}/export",
             params={"format": export_format},
         )
+
+    def list_signals(
+        self,
+        *,
+        signal_type: str | None = None,
+        lifecycle_state: str | None = None,
+        data_origin: str | None = None,
+        confidence: str | None = None,
+        limit: int = 21,
+        offset: int = 0,
+    ) -> list[DetectedSignalResponse]:
+        """List persisted detected signals newest first."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if signal_type is not None:
+            params["signal_type"] = signal_type
+        if lifecycle_state is not None:
+            params["lifecycle_state"] = lifecycle_state
+        if data_origin is not None:
+            params["data_origin"] = data_origin
+        if confidence is not None:
+            params["confidence"] = confidence
+        data = self._request_json("GET", "/api/v1/signals", params=params)
+        return [DetectedSignalResponse.model_validate(item) for item in data]
+
+    def get_signal(self, signal_id: uuid.UUID) -> DetectedSignalResponse:
+        """Retrieve a single detected signal with lifecycle audit events."""
+        data = self._request_json("GET", f"/api/v1/signals/{signal_id}")
+        return DetectedSignalResponse.model_validate(data)
+
+    def transition_signal_lifecycle(
+        self,
+        signal_id: uuid.UUID,
+        request: TransitionLifecycleRequest,
+    ) -> DetectedSignalResponse:
+        """Apply an allowed manual lifecycle transition to a detected signal."""
+        data = self._request_json(
+            "PATCH",
+            f"/api/v1/signals/{signal_id}/lifecycle",
+            json_body=request.model_dump(mode="json", exclude_none=True),
+        )
+        return DetectedSignalResponse.model_validate(data)
