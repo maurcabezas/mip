@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -186,3 +186,50 @@ async def append_lifecycle_event(
     session.add(event)
     await session.flush()
     return event
+
+
+async def acquire_evolution_lock(session: AsyncSession, lock_key: str) -> None:
+    """Acquire a transaction-scoped PostgreSQL advisory lock for an evolution identity."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": lock_key},
+    )
+
+
+async def get_latest_comparable_signal(
+    session: AsyncSession,
+    *,
+    topic_id: uuid.UUID | None,
+    provider_code: str,
+    market_code: str,
+    metric_name: str,
+    metric_scale: str,
+    granularity: str,
+    signal_type: str,
+    detection_version: str,
+    config_hash: str,
+    exclude_fingerprint: str,
+) -> DetectedSignalRecord | None:
+    """Fetch the most recent comparable signal for evolution comparison."""
+    stmt = (
+        select(DetectedSignalRecord)
+        .where(
+            DetectedSignalRecord.provider_code == provider_code,
+            DetectedSignalRecord.market_code == market_code,
+            DetectedSignalRecord.metric_name == metric_name,
+            DetectedSignalRecord.metric_scale == metric_scale,
+            DetectedSignalRecord.granularity == granularity,
+            DetectedSignalRecord.signal_type == signal_type,
+            DetectedSignalRecord.detection_version == detection_version,
+            DetectedSignalRecord.config_hash == config_hash,
+            DetectedSignalRecord.signal_fingerprint != exclude_fingerprint,
+            DetectedSignalRecord.confidence != "INSUFFICIENT",
+        )
+        .order_by(DetectedSignalRecord.first_detected_at.desc(), DetectedSignalRecord.id.desc())
+        .limit(1)
+    )
+    if topic_id is None:
+        stmt = stmt.where(DetectedSignalRecord.topic_id.is_(None))
+    else:
+        stmt = stmt.where(DetectedSignalRecord.topic_id == topic_id)
+    return (await session.execute(stmt)).scalar_one_or_none()
