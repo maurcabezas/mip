@@ -194,6 +194,7 @@ def test_apptest_competitive_intelligence_tab_and_pagination() -> None:
         "Niche Discovery",
         "Niche Comparisons",
         "Competitive Intelligence",
+        "Early Signals",
         "Topic Explorer",
         "Reports",
         "AI Intelligence",
