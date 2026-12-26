@@ -247,12 +247,13 @@ def test_apptest_comparison_creation_warnings_and_pagination() -> None:
     at = _build_comparison_apptest(handler).run()  # type: ignore[attr-defined]
     assert not at.exception
 
-    # All 7 tabs rendered
+    # All 8 tabs rendered
     tab_labels = [t.label for t in at.tabs]
     assert tab_labels == [
         "Niche Discovery",
         "Niche Comparisons",
         "Competitive Intelligence",
+        "Early Signals",
         "Topic Explorer",
         "Reports",
         "AI Intelligence",

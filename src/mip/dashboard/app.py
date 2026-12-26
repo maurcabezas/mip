@@ -28,6 +28,7 @@ from mip.api.schemas.niches import (
     NicheComparisonResponse,
 )
 from mip.api.schemas.reports import GenerateReportRequest, MarketReportResponse
+from mip.api.schemas.signals import DetectedSignalResponse, TransitionLifecycleRequest
 from mip.dashboard.api_client import DashboardApiError, DashboardAuthError, MIPApiClient
 from mip.dashboard.auth import (
     DashboardSession,
@@ -40,6 +41,7 @@ from mip.dashboard.charts import (
     validate_series_compatibility,
 )
 from mip.dashboard.config import DashboardSettings, get_dashboard_settings
+from mip.signals.models import SignalLifecycle
 
 _WINDOW_OPTIONS: tuple[Literal["30d", "90d", "6m", "12m", "24m", "5y"], ...] = (
     "30d",
@@ -1060,11 +1062,12 @@ def render_dashboard(
         transport=transport,
     )
 
-    niche_tab, comp_tab, ci_tab, explorer_tab, reports_tab, intel_tab, ops_tab = st.tabs(
+    niche_tab, comp_tab, ci_tab, sig_tab, explorer_tab, reports_tab, intel_tab, ops_tab = st.tabs(
         [
             "Niche Discovery",
             "Niche Comparisons",
             "Competitive Intelligence",
+            "Early Signals",
             "Topic Explorer",
             "Reports",
             "AI Intelligence",
@@ -1077,6 +1080,8 @@ def render_dashboard(
         _render_niche_comparisons_section(client, session)
     with ci_tab:
         _render_competitive_intelligence_section(client, session)
+    with sig_tab:
+        _render_early_signals_section(client, session)
     with explorer_tab:
         _render_topic_explorer_section(client, session)
     with reports_tab:
@@ -1579,6 +1584,243 @@ def _render_competitive_intelligence_section(
         st.rerun()
 
     _render_landscape_snapshot_viewer(client, selected_snap)
+
+
+_SIGNAL_MANUAL_TARGETS: dict[str, tuple[SignalLifecycle, ...]] = {
+    "new": ("active", "resolved", "expired"),
+    "active": ("resolved", "expired"),
+    "strengthening": ("active", "resolved", "expired"),
+    "weakening": ("active", "resolved", "expired"),
+    "resolved": (),
+    "expired": (),
+}
+
+
+def _fmt_metric(val: float | None, suffix: str = "") -> str:
+    return "n/a" if val is None else f"{val:.2f}{suffix}"
+
+
+def _render_signal_detail_viewer(
+    client: MIPApiClient, session: DashboardSession, sig: DetectedSignalResponse
+) -> None:
+    """Render a detected signal snapshot, audit history, and manual lifecycle controls."""
+    st.markdown(f"#### Signal `{str(sig.id)[:8]}` · {sig.signal_type}")
+
+    if sig.data_origin in ("synthetic_only", "mixed"):
+        st.warning(
+            f"Provenance: **{sig.data_origin}** — contains synthetic data. "
+            "Do not treat relative search interest or synthetic signals as real market demand."
+        )
+    else:
+        st.info(
+            "Provenance: **real_only** — relative trend interest is not absolute search volume "
+            "and does not prove commercial demand."
+        )
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Signal Type", sig.signal_type)
+    c2.metric("Lifecycle", sig.lifecycle_state)
+    c3.metric("Confidence", sig.confidence)
+    c4.metric("Coverage", f"{sig.coverage_ratio:.0%}")
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Short Growth", _fmt_metric(sig.short_growth_pct, "%"))
+    m2.metric("Long Growth", _fmt_metric(sig.long_growth_pct, "%"))
+    m3.metric("Robust Z-Score", _fmt_metric(sig.robust_z_score))
+    m4.metric("Seasonal Strength", _fmt_metric(sig.seasonal_strength))
+
+    st.caption(
+        f"Series: `{sig.provider_code}` / `{sig.market_code}` / `{sig.metric_name}` / "
+        f"`{sig.metric_scale}` / `{sig.granularity}` · "
+        f"Window: `{sig.config_json.get('window_code', 'n/a')}` · "
+        f"Version: `{sig.detection_version}` · Config: `{sig.config_hash[:12]}`"
+    )
+
+    if sig.reasons:
+        st.markdown("**Classification Reasons**")
+        for reason in sig.reasons:
+            st.write(f"- {reason}")
+
+    with st.expander("Evidence Observation IDs & Audit Metadata"):
+        st.write(f"**Observation IDs ({len(sig.evidence_observation_ids)}):**")
+        st.code(", ".join(sig.evidence_observation_ids) or "none")
+        st.write(f"**Fingerprint:** `{sig.signal_fingerprint}`")
+        st.write(f"**First Detected:** {sig.first_detected_at.strftime('%Y-%m-%d %H:%M UTC')}")
+        st.write(f"**Created By:** `{sig.created_by or 'unknown'}`")
+
+    st.markdown("**Lifecycle Audit Timeline**")
+    if sig.lifecycle_events:
+        ev_rows = [
+            {
+                "from": e.previous_state or "—",
+                "to": e.new_state,
+                "actor": e.actor,
+                "origin": "automated" if e.actor.startswith("system:") else "manual",
+                "reason": e.reason or "",
+                "timestamp": e.created_at.strftime("%Y-%m-%d %H:%M UTC"),
+            }
+            for e in sig.lifecycle_events
+        ]
+        st.dataframe(ev_rows, width="stretch", hide_index=True)
+    else:
+        st.caption("No lifecycle events recorded.")
+
+    st.markdown("**Manual Lifecycle Transition**")
+    allowed_targets = _SIGNAL_MANUAL_TARGETS.get(sig.lifecycle_state, ())
+    if not allowed_targets:
+        st.info(f"Signal is in terminal state **{sig.lifecycle_state}**; no transitions allowed.")
+        return
+
+    target = st.selectbox(
+        "Target lifecycle state",
+        options=list(allowed_targets),
+        key=f"sig_target_state_{sig.id}",
+    )
+    reason_input = st.text_input(
+        "Reason (optional)",
+        value="",
+        key=f"sig_transition_reason_{sig.id}",
+    ).strip()
+    confirmed = st.checkbox(
+        f"Confirm transition from '{sig.lifecycle_state}' to '{target}'",
+        key=f"sig_transition_confirm_{sig.id}",
+    )
+    if st.button(
+        "Apply Transition",
+        key=f"sig_apply_transition_{sig.id}",
+        disabled=not confirmed,
+    ):
+        try:
+            with st.spinner("Updating signal lifecycle..."):
+                updated = client.transition_signal_lifecycle(
+                    sig.id,
+                    TransitionLifecycleRequest(
+                        new_state=target,
+                        reason=reason_input or None,
+                    ),
+                )
+            st.success(f"Signal `{str(updated.id)[:8]}` moved to **{updated.lifecycle_state}**.")
+            st.rerun()
+        except DashboardAuthError:
+            clear_token_session()
+            st.stop()
+            return
+        except DashboardApiError as exc:
+            st.error(f"Lifecycle transition failed: {exc}")
+
+
+def _render_early_signals_section(client: MIPApiClient, session: DashboardSession) -> None:
+    """Render the Phase 6.4.3b Early Signals tab."""
+    st.subheader("Early Signals")
+    st.caption(
+        "Inspect persisted early market signals, evolution audit history, and provenance. "
+        "Manual transitions to strengthening/weakening are disabled."
+    )
+
+    f1, f2, f3, f4, f5 = st.columns([2, 2, 2, 2, 1])
+    sig_type = f1.selectbox(
+        "Signal type",
+        options=[
+            "All",
+            "emerging",
+            "accelerating",
+            "decelerating",
+            "declining",
+            "anomalous",
+            "seasonal_context",
+        ],
+        key="signals_filter_type",
+    )
+    sig_state = f2.selectbox(
+        "Lifecycle state",
+        options=[
+            "All",
+            "new",
+            "active",
+            "strengthening",
+            "weakening",
+            "resolved",
+            "expired",
+        ],
+        key="signals_filter_state",
+    )
+    sig_origin = f3.selectbox(
+        "Provenance",
+        options=["All", "synthetic_only", "real_only", "mixed"],
+        key="signals_filter_origin",
+    )
+    sig_conf = f4.selectbox(
+        "Confidence",
+        options=["All", "HIGH", "MEDIUM", "LOW", "INSUFFICIENT"],
+        key="signals_filter_conf",
+    )
+    if f5.button("Refresh", key="signals_refresh"):
+        st.rerun()
+
+    filter_sig = (sig_type, sig_state, sig_origin, sig_conf)
+    if st.session_state.get("signals_filter_sig") != filter_sig:
+        st.session_state["signals_filter_sig"] = filter_sig
+        st.session_state["signals_offset"] = 0
+
+    offset = int(st.session_state.get("signals_offset", 0))
+    page_size = 20
+    try:
+        fetched = client.list_signals(
+            signal_type=None if sig_type == "All" else sig_type,
+            lifecycle_state=None if sig_state == "All" else sig_state,
+            data_origin=None if sig_origin == "All" else sig_origin,
+            confidence=None if sig_conf == "All" else sig_conf,
+            limit=page_size + 1,
+            offset=offset,
+        )
+    except DashboardAuthError:
+        clear_token_session()
+        st.stop()
+        return
+    except DashboardApiError as exc:
+        st.error(f"Could not load signals: {exc}")
+        return
+
+    has_next = len(fetched) > page_size
+    page = fetched[:page_size]
+    if not page:
+        st.info("No detected signals match the current filters.")
+        return
+
+    sig_map = {
+        f"{str(s.id)[:8]} · {s.signal_type} · {s.lifecycle_state} · {s.confidence} · "
+        f"{s.data_origin}": s
+        for s in page
+    }
+    default_idx = 0
+    active_id = st.session_state.get("selected_signal_id")
+    if active_id:
+        for idx, s in enumerate(page):
+            if str(s.id) == str(active_id):
+                default_idx = idx
+                break
+    chosen_label = st.selectbox(
+        "Select signal",
+        options=list(sig_map.keys()),
+        index=default_idx,
+        key="signals_history_select",
+    )
+    selected_sig = sig_map[chosen_label]
+    st.session_state["selected_signal_id"] = str(selected_sig.id)
+
+    p1, p2 = st.columns(2)
+    if p1.button("Previous Signals", key="signals_prev_page", disabled=offset == 0):
+        st.session_state["signals_offset"] = max(0, offset - page_size)
+        st.rerun()
+    if p2.button("Next Signals", key="signals_next_page", disabled=not has_next):
+        st.session_state["signals_offset"] = offset + page_size
+        st.rerun()
+
+    try:
+        detail = client.get_signal(selected_sig.id)
+    except DashboardApiError:
+        detail = selected_sig
+    _render_signal_detail_viewer(client, session, detail)
 
 
 def main() -> None:
