@@ -31,6 +31,7 @@ from mip.storage.models.observations import (
     NormalizedObservation,
     RawObservation,
 )
+from mip.storage.models.opportunities import OpportunityRankingSnapshotRecord
 from mip.storage.models.providers import CollectionJob, Provider, ProviderConfig
 from mip.storage.models.reports import MarketReportRecord
 from mip.storage.models.signals import DetectedSignalRecord, SignalLifecycleEventRecord
@@ -58,6 +59,7 @@ __all__ = [
     "NicheComparisonRecord",
     "NicheDiscoveryRunRecord",
     "NormalizedObservation",
+    "OpportunityRankingSnapshotRecord",
     "OpportunityScore",
     "Provider",
     "ProviderConfig",

@@ -21,6 +21,7 @@ from mip.api.routes import (
     intelligence,
     niches,
     observations,
+    opportunities,
     providers,
     reports,
     signals,
@@ -111,4 +112,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(niches.router)
     app.include_router(competitors.router)
     app.include_router(signals.router)
+    app.include_router(opportunities.router)
     return app
